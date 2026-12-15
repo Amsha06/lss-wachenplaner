@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.36.0
+// @version      0.37.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -12,6 +12,8 @@
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
 // @connect      api.lss-manager.de
+// @connect      api.github.com
+// @connect      gist.githubusercontent.com
 // @updateURL    https://raw.githubusercontent.com/Amsha06/lss-wachenplaner/main/lss-wachenplaner.user.js
 // @downloadURL  https://raw.githubusercontent.com/Amsha06/lss-wachenplaner/main/lss-wachenplaner.user.js
 // @run-at       document-idle
@@ -359,8 +361,10 @@
     }
 
     function saveStore(store) {
+        const before = GM_getValue(STORE_KEY, null);
         autoSnapshot();
         GM_setValue(STORE_KEY, store);
+        markStoreChanges(before, store); // Abgleich: geänderte Wachen/Vorlagen stempeln
     }
 
     // ---------------------------------------------------------------
@@ -396,7 +400,9 @@
         const b = loadBackups()[index];
         if (!b) return false;
         snapshot('vor Wiederherstellen'); // der jetzige Stand bleibt so auch erhalten
+        const before = GM_getValue(STORE_KEY, null);
         GM_setValue(STORE_KEY, b.data);
+        markStoreChanges(before, b.data);
         return true;
     }
 
@@ -3547,6 +3553,7 @@
                 <button class="btn btn-danger btn-sm" data-lwp-ovexport style="margin-left:auto">Jetzt als Datei sichern</button>
                 <button class="btn btn-default btn-sm" data-lwp-ovimport>Datei einlesen</button>
             </div>
+            ${syncBoxHtml()}
             <div class="lwp-scroll">
                 <p class="lwp-sub" style="margin:4px 0 8px">Der Planer legt automatisch Schnappschüsse an: höchstens alle 12 Stunden und vor Import, Zuweisen und Löschen von Vorlagen. Die letzten ${BACKUP_MAX} bleiben erhalten. Beim Wiederherstellen wird der jetzige Stand vorher selbst gesichert.</p>
                 ${section('speicher', '🧹 Speicher', storageHtml(), false)}
@@ -3721,6 +3728,13 @@
         }
         ov.el.style.display = 'block';
         ov.editTpl = null;
+        // Abgleich im Hintergrund; kam etwas von anderen Geräten, Pläne neu einlesen und neu zeichnen
+        syncNow().then((r) => {
+            if (!r || !r.here || !ov.entries) return;
+            ov.store = loadStore();
+            computeEntries();
+            if (ov.el.style.display !== 'none' && !ov.editTpl) renderOverview();
+        }).catch(() => null);
         // Seit dem letzten Laden im Spiel umbesetzt (Zuweisungsseite merkt die Wache)? Dann deren Personalliste neu lesen
         // (nur GET, mit Pause), Fahrzeuge frisch holen und auch den offenen Reiter neu zeichnen – sonst steht dort der alte Stand.
         const dirty = crewDirtyIds();
@@ -3804,6 +3818,7 @@
             const t = ev.target;
             const on = (sel) => t.closest(sel);
             if (t === ov.el || on('[data-lwp-ovclose]')) { closeOverview(); return; }
+            if (on('[data-lwp-syncsave],[data-lwp-syncnow],[data-lwp-syncoff]')) { syncBoxClick(t); return; }
             if (on('[data-lwp-ovreload]')) { openOverview(true); return; }
             if (on('[data-lwp-ovexport]')) { exportData(); renderOverview(); return; }
             const dl = on('[data-lwp-bkdl]');
@@ -3975,7 +3990,7 @@
             // Vorschläge: Ausschluss-Haken ändern → merken und neu berechnen
             if (t.matches('[data-lwp-sgignore]')) {
                 suggest.ignore[t.dataset.lwpSgignore] = t.checked;
-                GM_setValue(SUGGEST_IGNORE_KEY, suggest.ignore);
+                setSyncedSetting(SUGGEST_IGNORE_KEY, suggest.ignore);
                 suggest.list = computeSuggestions();
                 renderOverview();
                 return;
@@ -5569,7 +5584,7 @@
             if (!cb) return;
             const w = crewWishes();
             w[asg.vehicle.vehicle_type] = cb.checked; // Ausnahme je Typ, sonst gilt '*'
-            GM_setValue(CREWWISH_KEY, w);
+            setSyncedSetting(CREWWISH_KEY, w);
             location.reload(); // nur diese Seite neu laden (keine Spielaktion), damit alle Regeln neu gelten
         });
         root.addEventListener('click', async (ev) => {
@@ -6813,8 +6828,10 @@
         if (!ids.length || !confirm(`${pl(ids.length, 'Plan', 'Pläne')} für nicht mehr vorhandene Wachen entfernen?\nDer jetzige Stand wird vorher als Schnappschuss gesichert.`)) return;
         snapshot('vor Aufräumen');
         const store = loadStore();
+        const before = loadStore();
         ids.forEach((id) => delete store.buildings[id]);
         GM_setValue(STORE_KEY, store);
+        markStoreChanges(before, store);
         ov.store = store;
         computeEntries();
     }
@@ -7145,11 +7162,238 @@
             ${ao ? `<ul>${ao}</ul><div class="lwp-sub">Grundlage: der AAO-Vorschlag des Planers im Einsatzfenster. Einsätze ohne passende AAO zeigt der Reiter AAO.</div>` : (few ? '' : statusLine('ok', 'Die vorgeschlagenen AAO passen genau.'))}`, false);
         return `<div class="lwp-body">${loadBtn} <span class="lwp-sub">Stand ${esc(fmtDate(w.ts))}</span>${s1}${s2}${s3}${s5}</div>`;
     }
-    if (IS_MAIN) { addMenuEntry(); initStartNotice(); initMissionSeen(); }
+    // ---------------------------------------------------------------
+    // Abgleich zwischen Geräten (v0.37) über einen GEHEIMEN GitHub-Gist (Datei lwp-sync.json).
+    // Abgeglichen: Pläne je Wache, Vorlagen, einige Einstellungen. Nicht: Spieldaten (Protokoll, Ausbildungsstand …).
+    // Je Eintrag ein Änderungszeitpunkt (lwp_syncmeta); beim Zusammenführen gewinnt je Eintrag der neuere, gelöschte
+    // Einträge bleiben als „gelöscht“ markiert. Vor jedem Übernehmen fremder Änderungen: Schnappschuss (Reiter Sicherung).
+    // Der Zugangsschlüssel (nur Recht „gist“) liegt nur auf diesem Gerät (lwp_synccfg), nie im Export/Gist.
+    // Anfragen über GM_xmlhttpRequest (nicht fetch), damit Seiten-Scripts den Schlüssel nicht mitlesen können.
+    // ---------------------------------------------------------------
+    const SYNCCFG_KEY = 'lwp_synccfg';   // { token, gistId, lastSync, lastError }
+    const SYNCMETA_KEY = 'lwp_syncmeta'; // { items: { "b:123": ts, "t:abc": ts, "s:lwp_crewwish": ts } }
+    const SYNC_FILE = 'lwp-sync.json';
+    const SYNC_DESC = 'LSS Wachenplaner Abgleich (nicht löschen)';
+    const SYNC_SETTINGS = ['lwp_crewwish', 'lwp_suggest_ignore'];
+    const SYNC_MIN_GAP = 60 * 1000; // Holen höchstens jede Minute (außer nach eigener Änderung / Knopf)
+
+    const syncCfg = () => GM_getValue(SYNCCFG_KEY, {}) || {};
+    const setSyncCfg = (patch) => GM_setValue(SYNCCFG_KEY, { ...syncCfg(), ...patch });
+    const syncMeta = () => { const m = GM_getValue(SYNCMETA_KEY, null); return m && m.items ? m : { items: {} }; };
+
+    // Alle abzugleichenden Einträge als { key: wert } (wert null = gibt es nicht)
+    function syncItemsOf(store, settings) {
+        const out = {};
+        for (const [id, v] of Object.entries((store && store.buildings) || {})) out[`b:${id}`] = v;
+        for (const [id, v] of Object.entries((store && store.templates) || {})) out[`t:${id}`] = v;
+        for (const [k, v] of Object.entries(settings || {})) out[`s:${k}`] = v === undefined ? null : v;
+        return out;
+    }
+    const sameJson = (a, b) => JSON.stringify(a === undefined ? null : a) === JSON.stringify(b === undefined ? null : b);
+    // Geänderte/neue/gelöschte Einträge mit „jetzt“ stempeln
+    function syncStampChanges(meta, before, after, now = Date.now()) {
+        for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
+            if (!sameJson(before[k], after[k])) meta.items[k] = now;
+        }
+        return meta;
+    }
+    function markStoreChanges(oldStore, newStore) {
+        const meta = syncMeta();
+        syncStampChanges(meta, syncItemsOf(oldStore || {}, {}), syncItemsOf(newStore || {}, {}));
+        GM_setValue(SYNCMETA_KEY, meta);
+        scheduleSync();
+    }
+    // Einstellung speichern und für den Abgleich stempeln
+    function setSyncedSetting(key, value) {
+        const before = GM_getValue(key, null);
+        GM_setValue(key, value);
+        if (!sameJson(before, value)) { const m = syncMeta(); m.items[`s:${key}`] = Date.now(); GM_setValue(SYNCMETA_KEY, m); scheduleSync(); }
+    }
+
+    // Dokument: { version: 1, items: { key: { ts, v } } } (v null = gelöscht)
+    function syncDocLocal() {
+        const meta = syncMeta();
+        const settings = Object.fromEntries(SYNC_SETTINGS.map((k) => [k, GM_getValue(k, null)]));
+        const items = {};
+        const cur = syncItemsOf(loadStore(), settings);
+        for (const k of new Set([...Object.keys(cur), ...Object.keys(meta.items)])) {
+            const v = cur[k] === undefined ? null : cur[k];
+            if (v === null && !meta.items[k]) continue;
+            items[k] = { ts: meta.items[k] || 0, v };
+        }
+        return { version: 1, items };
+    }
+    // Zusammenführen: je Eintrag der neuere; gleich alt → der vom Gist (andere Geräte waren schon da)
+    function mergeSync(local, remote) {
+        const items = {};
+        const L = (local && local.items) || {};
+        const R = (remote && remote.items) || {};
+        for (const k of new Set([...Object.keys(L), ...Object.keys(R)])) {
+            const l = L[k];
+            const r = R[k];
+            items[k] = !r ? l : !l ? r : (l.ts > r.ts ? l : r);
+        }
+        return { version: 1, items };
+    }
+    // Was ändert sich hier bzw. im Gist? { here: [keys], there: [keys] }
+    function syncDiff(local, merged, remote) {
+        const d = (a, b) => Object.keys(b.items).filter((k) => !a.items[k] || !sameJson(a.items[k].v, b.items[k].v) || a.items[k].ts !== b.items[k].ts);
+        return { here: d(local, merged).filter((k) => !sameJson((local.items[k] || {}).v, merged.items[k].v)), there: remote ? d(remote, merged) : Object.keys(merged.items) };
+    }
+    function applySyncDoc(doc) {
+        const store = loadStore();
+        const meta = { items: {} };
+        const next = { version: 1, buildings: {}, templates: {} };
+        for (const [k, it] of Object.entries(doc.items)) {
+            meta.items[k] = it.ts;
+            const id = k.slice(2);
+            if (k.startsWith('b:') && it.v !== null) next.buildings[id] = it.v;
+            else if (k.startsWith('t:') && it.v !== null) next.templates[id] = it.v;
+            else if (k.startsWith('s:') && SYNC_SETTINGS.includes(id)) GM_setValue(id, it.v);
+        }
+        // Wachen/Vorlagen ohne Eintrag im Dokument (nie gestempelt) bleiben, wie sie sind
+        for (const [id, v] of Object.entries(store.buildings)) if (!(`b:${id}` in doc.items)) next.buildings[id] = v;
+        for (const [id, v] of Object.entries(store.templates)) if (!(`t:${id}` in doc.items)) next.templates[id] = v;
+        GM_setValue(STORE_KEY, next);
+        GM_setValue(SYNCMETA_KEY, meta);
+    }
+
+    // --- GitHub-Gist (nur mit Schlüssel) ---
+    function ghApi(method, path, body) {
+        const { token } = syncCfg();
+        return new Promise((resolve, reject) => {
+            GM_xmlhttpRequest({
+                method, url: `https://api.github.com${path}`,
+                headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },
+                data: body ? JSON.stringify(body) : undefined,
+                timeout: 20000,
+                onload: (r) => {
+                    if (r.status >= 200 && r.status < 300) { try { resolve(r.responseText ? JSON.parse(r.responseText) : null); } catch (e) { reject(e); } }
+                    else reject(new Error(r.status === 401 ? 'Schlüssel ungültig oder abgelaufen' : r.status === 404 ? 'Gist nicht gefunden (Schlüssel ohne Recht „gist“?)' : `GitHub ${r.status}`));
+                },
+                onerror: () => reject(new Error('GitHub nicht erreichbar')),
+                ontimeout: () => reject(new Error('GitHub antwortet nicht')),
+            });
+        });
+    }
+    async function syncFindGist() {
+        const cfg = syncCfg();
+        if (cfg.gistId) {
+            try { return await ghApi('GET', `/gists/${cfg.gistId}`); } catch (e) { if (!/nicht gefunden/.test(e.message)) throw e; }
+        }
+        for (let page = 1; page <= 5; page++) {
+            const list = await ghApi('GET', `/gists?per_page=100&page=${page}`);
+            const hit = (list || []).find((g) => g.description === SYNC_DESC && g.files && g.files[SYNC_FILE]);
+            if (hit) { setSyncCfg({ gistId: hit.id }); return ghApi('GET', `/gists/${hit.id}`); }
+            if (!list || list.length < 100) break;
+        }
+        return null;
+    }
+    async function syncGistContent(g) {
+        const f = g && g.files && g.files[SYNC_FILE];
+        if (!f) return null;
+        const text = f.truncated ? await new Promise((res, rej) => GM_xmlhttpRequest({ method: 'GET', url: f.raw_url, onload: (r) => res(r.responseText), onerror: rej })) : f.content;
+        const doc = JSON.parse(text || '{}');
+        return doc && doc.items ? doc : null;
+    }
+
+    let syncBusy = null;
+    let syncTimer = null;
+    // Ergebnis: { ok, here, there, error }
+    function syncNow(force = false) {
+        if (syncBusy) return syncBusy;
+        const cfg = syncCfg();
+        if (!cfg.token) return Promise.resolve({ ok: false, off: true });
+        if (!force && cfg.lastSync && Date.now() - cfg.lastSync < SYNC_MIN_GAP && !cfg.dirty) return Promise.resolve({ ok: true, skipped: true });
+        syncBusy = (async () => {
+            try {
+                const g = await syncFindGist();
+                const remote = g ? await syncGistContent(g) : null;
+                const local = syncDocLocal();
+                const merged = mergeSync(local, remote);
+                const diff = syncDiff(local, merged, remote);
+                if (diff.here.length) { snapshot('vor Abgleich'); applySyncDoc(merged); }
+                if (diff.there.length || !g) {
+                    const files = { [SYNC_FILE]: { content: JSON.stringify(merged) } };
+                    if (g) await ghApi('PATCH', `/gists/${g.id}`, { files });
+                    else { const created = await ghApi('POST', '/gists', { description: SYNC_DESC, public: false, files }); setSyncCfg({ gistId: created.id }); }
+                }
+                setSyncCfg({ lastSync: Date.now(), lastError: null, dirty: false, lastHere: diff.here.length, lastThere: diff.there.length });
+                return { ok: true, here: diff.here.length, there: diff.there.length };
+            } catch (e) {
+                console.warn('[Wachenplaner] Abgleich', e);
+                setSyncCfg({ lastError: e.message, lastErrorTs: Date.now() });
+                return { ok: false, error: e.message };
+            } finally { syncBusy = null; }
+        })();
+        return syncBusy;
+    }
+    // Nach eigener Änderung: 5 s warten (mehrere Klicks zusammen), dann hochladen
+    function scheduleSync() {
+        if (!syncCfg().token) return;
+        setSyncCfg({ dirty: true });
+        clearTimeout(syncTimer);
+        syncTimer = setTimeout(() => { syncNow(true); }, 5000);
+    }
+
+    // Kasten im Reiter „Sicherung“
+    function syncBoxHtml() {
+        const c = syncCfg();
+        const st = !c.token ? statusLine('unk', 'Abgleich aus – auf diesem Gerät ist kein Schlüssel eingetragen.')
+            : c.lastError ? statusLine('bad', `Abgleich fehlgeschlagen (${esc(c.lastError)}${c.lastErrorTs ? `, ${esc(fmtDate(c.lastErrorTs))}` : ''}). Pläne bleiben hier gespeichert und werden beim nächsten Mal abgeglichen.`)
+                : c.lastSync ? statusLine('ok', `Abgeglichen ${esc(fmtDate(c.lastSync))}${c.lastHere ? ` · ${c.lastHere} Einträge von anderen Geräten übernommen` : ''}${c.lastThere ? ` · ${c.lastThere} hochgeladen` : ''}`)
+                    : statusLine('wip', 'Schlüssel eingetragen – noch nicht abgeglichen.');
+        return `<div class="lwp-section-box" style="margin:10px 0;padding:8px 10px;border:1px solid var(--lwp-line);border-radius:6px">
+            <b>🔄 Abgleich zwischen Geräten (GitHub-Gist)</b>
+            <div class="lwp-sub">Pläne, Vorlagen und Einstellungen gleich auf allen Geräten. Gespeichert in einem geheimen Gist deines GitHub-Kontos
+            (nicht auffindbar, aber für jeden lesbar, der die genaue Adresse kennt). Je Wache/Vorlage gewinnt die neuere Änderung; vorher wird ein Schnappschuss angelegt.</div>
+            ${st}
+            ${c.token ? `<div style="margin-top:6px"><button class="btn btn-default btn-xs" data-lwp-syncnow>Jetzt abgleichen</button>
+                <button class="btn btn-link btn-xs" data-lwp-syncoff>Schlüssel auf diesem Gerät entfernen</button>${c.gistId ? ` <span class="lwp-sub">Gist ${esc(String(c.gistId).slice(0, 8))}…</span>` : ''}</div>`
+        : `<div style="margin-top:6px"><input type="text" autocomplete="off" spellcheck="false" name="lwp-gist-key" data-lwp-synctoken placeholder="GitHub-Schlüssel (ghp_…) einfügen" style="width:min(360px,100%);-webkit-text-security:disc">
+                <button class="btn btn-default btn-xs" data-lwp-syncsave>Speichern und abgleichen</button>
+                <div class="lwp-sub">Schlüssel anlegen: GitHub → Settings → Developer settings → Personal access tokens → Tokens (classic) → nur „gist“ ankreuzen. Er bleibt nur auf diesem Gerät.</div></div>`}
+        </div>`;
+    }
+    async function syncBoxClick(t) {
+        if (t.closest('[data-lwp-syncsave]')) {
+            const inp = ov.el.querySelector('[data-lwp-synctoken]');
+            const token = inp && inp.value.trim();
+            if (!token) return true;
+            // Nur echte GitHub-Schlüssel (schützt davor, dass ein vom Browser eingetragenes Passwort gespeichert wird)
+            if (!/^(ghp_|github_pat_)[A-Za-z0-9_]{20,}$/.test(token)) { inp.value = ''; alert('Wachenplaner: Das ist kein GitHub-Schlüssel (beginnt mit ghp_ oder github_pat_).'); return true; }
+            setSyncCfg({ token, lastError: null });
+            inp.value = '';
+            renderOverview();
+            await syncNow(true);
+            ov.store = loadStore();
+            computeEntries();
+            renderOverview();
+            return true;
+        }
+        if (t.closest('[data-lwp-syncnow]')) {
+            await syncNow(true);
+            ov.store = loadStore();
+            computeEntries();
+            renderOverview();
+            return true;
+        }
+        if (t.closest('[data-lwp-syncoff]')) {
+            if (!confirm('Schlüssel auf diesem Gerät entfernen? Pläne bleiben hier und im Gist erhalten, nur der Abgleich hört auf.')) return true;
+            setSyncCfg({ token: null, lastError: null });
+            renderOverview();
+            return true;
+        }
+        return false;
+    }
+    // Abgleich zwischen Geräten (nur mit Schlüssel): Hauptseite im Hintergrund, Wachenseite kurz abwarten (max. 4 s),
+    // damit der Plan-Editor nicht mit einem veralteten Plan startet
+    const syncFirst = (fn) => Promise.race([syncNow().catch(() => null), new Promise((r) => setTimeout(r, 4000))]).then(fn, fn);
+    if (IS_MAIN) { addMenuEntry(); initStartNotice(); initMissionSeen(); syncNow().catch(() => null); }
     else if (LEVEL_HASH) initLevel();
     else if (BUY_HASH) initBuy();
     else if (assignMatch) initAssign();
     else if (missionMatch) initMission();
     else if (IS_VEHICLE_FORM) prefillVehicleForm();
-    else init();
+    else syncFirst(init);
 })();
