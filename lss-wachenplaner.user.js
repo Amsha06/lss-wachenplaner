@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.38.0
+// @version      0.38.1
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -7202,9 +7202,9 @@
     function renderEinsaetzeTab() {
         const w = ov.ew;
         const loadBtn = `<button class="btn btn-default btn-sm" data-lwp-ewload>📊 Auswerten${w && w.ts ? ' (neu)' : ''}</button>`;
-        if (!w) return `<div class="lwp-body"><p class="lwp-empty">Zeigt, welche Käufe neue Einsatzarten freischalten, was bei deinen Einsätzen oft fehlt,
+        if (!w) return `<div class="lwp-scroll" style="padding-top:10px"><p class="lwp-empty">Zeigt, welche Käufe neue Einsatzarten freischalten, was bei deinen Einsätzen oft fehlt,
             wo Fahrzeuge lange brauchen und welche AAO mehr schickt als nötig. Liest nur – kauft und alarmiert nichts.</p>${loadBtn}</div>`;
-        if (w.error) return `<div class="lwp-body">${statusLine('unk', `Auswertung nicht möglich: ${esc(w.error)}`)}${loadBtn}</div>`;
+        if (w.error) return `<div class="lwp-scroll" style="padding-top:10px">${statusLine('unk', `Auswertung nicht möglich: ${esc(w.error)}`)}${loadBtn}</div>`;
         const reqName = (r) => (AAO_REQ[r] ? AAO_REQ[r].label : r);
         const lbl = (k) => (PREREQ_MAP[k] ? PREREQ_MAP[k].label : k);
         const fmt = (n) => Math.round(n).toLocaleString('de-DE');
@@ -7262,7 +7262,7 @@
             ${few ? statusLine('wip', `Sammelt noch: ${log.length} von ${REC_LOG} Einsätzen – bis dahin nur die Kauf-Empfehlung. Gezählt wird jedes Einsatzfenster, das du vor dem Alarmieren öffnest.`) : ''}
             ${recRows ? `<ul class="lwp-rec">${recRows}</ul>` : statusLine('ok', 'Keine Empfehlung – es läuft rund.')}
             <div class="lwp-sub">Nur Vorschläge – kaufen, stationieren und AAO ändern machst du selbst. ✅ ab ${REC_SURE} Fällen, ❔ ab ${REC_MIN}.</div>`);
-        return `<div class="lwp-body">${loadBtn} <span class="lwp-sub">Stand ${esc(fmtDate(w.ts))}</span>${s0}${s1}${s2}${s3}${s5}</div>`;
+        return `<div class="lwp-scroll" style="padding-top:10px">${loadBtn} <span class="lwp-sub">Stand ${esc(fmtDate(w.ts))}</span>${s0}${s1}${s2}${s3}${s5}</div>`;
     }
     // ---------------------------------------------------------------
     // Abgleich zwischen Geräten (v0.37) über einen GEHEIMEN GitHub-Gist (Datei lwp-sync.json).
