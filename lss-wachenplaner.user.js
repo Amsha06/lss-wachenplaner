@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.38.1
+// @version      0.38.2
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -7361,22 +7361,41 @@
     }
 
     // --- GitHub-Gist (nur mit Schlüssel) ---
-    function ghApi(method, path, body) {
-        const { token } = syncCfg();
+    // Erst GM_xmlhttpRequest (Schlüssel für Seiten-Scripts unsichtbar). Blockt Tampermonkey die Adresse
+    // (z. B. altes Lade-Script ohne @connect api.github.com), direkt per fetch – die GitHub-API erlaubt das (CORS).
+    const ghError = (status) => new Error(status === 401 ? 'Schlüssel ungültig oder abgelaufen'
+        : status === 404 ? 'Gist nicht gefunden (Schlüssel ohne Recht „gist“?)'
+            : status === 403 ? 'GitHub verweigert (Limit erreicht oder Schlüssel ohne Recht „gist“)' : `GitHub ${status}`);
+    function ghGm(method, url, headers, data) {
         return new Promise((resolve, reject) => {
+            if (typeof GM_xmlhttpRequest !== 'function') { reject(Object.assign(new Error('kein GM'), { blocked: true })); return; }
             GM_xmlhttpRequest({
-                method, url: `https://api.github.com${path}`,
-                headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },
-                data: body ? JSON.stringify(body) : undefined,
-                timeout: 20000,
-                onload: (r) => {
-                    if (r.status >= 200 && r.status < 300) { try { resolve(r.responseText ? JSON.parse(r.responseText) : null); } catch (e) { reject(e); } }
-                    else reject(new Error(r.status === 401 ? 'Schlüssel ungültig oder abgelaufen' : r.status === 404 ? 'Gist nicht gefunden (Schlüssel ohne Recht „gist“?)' : `GitHub ${r.status}`));
-                },
-                onerror: () => reject(new Error('GitHub nicht erreichbar')),
+                method, url, headers, data, timeout: 20000,
+                onload: (r) => resolve({ status: r.status, text: r.responseText }),
+                onerror: () => reject(Object.assign(new Error('blockiert'), { blocked: true })),
                 ontimeout: () => reject(new Error('GitHub antwortet nicht')),
             });
         });
+    }
+    async function ghFetch(method, url, headers, data) {
+        let r;
+        try { r = await fetch(url, { method, headers, body: data, cache: 'no-store' }); } catch (e) { throw new Error('GitHub nicht erreichbar (Internet?)'); }
+        return { status: r.status, text: await r.text() };
+    }
+    let ghDirect = false; // nach einer Blockade in dieser Sitzung gleich direkt
+    async function ghRaw(method, url, headers, data) {
+        if (!ghDirect) {
+            try { return await ghGm(method, url, headers, data); } catch (e) { if (!e.blocked) throw e; ghDirect = true; }
+        }
+        return ghFetch(method, url, headers, data);
+    }
+    async function ghApi(method, path, body) {
+        const { token } = syncCfg();
+        const r = await ghRaw(method, `https://api.github.com${path}`,
+            { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },
+            body ? JSON.stringify(body) : undefined);
+        if (r.status < 200 || r.status >= 300) throw ghError(r.status);
+        return r.text ? JSON.parse(r.text) : null;
     }
     async function syncFindGist() {
         const cfg = syncCfg();
@@ -7394,7 +7413,7 @@
     async function syncGistContent(g) {
         const f = g && g.files && g.files[SYNC_FILE];
         if (!f) return null;
-        const text = f.truncated ? await new Promise((res, rej) => GM_xmlhttpRequest({ method: 'GET', url: f.raw_url, onload: (r) => res(r.responseText), onerror: rej })) : f.content;
+        const text = f.truncated ? (await ghRaw('GET', f.raw_url, {}, undefined)).text : f.content;
         const doc = JSON.parse(text || '{}');
         return doc && doc.items ? doc : null;
     }
