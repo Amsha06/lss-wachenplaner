@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.37.0
+// @version      0.38.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -7087,6 +7087,99 @@
         return Object.values(out).filter((o) => Object.keys(o.over).length).sort((a, b) => b.n - a.n);
     }
 
+    // ---------------------------------------------------------------
+    // Empfehlungen (v0.38): aus Protokoll + Rangliste konkrete Vorschläge ableiten. Nur Text, nie eine Spielaktion.
+    // Jede Empfehlung: { kind: 'kauf'|'fahrzeug'|'standort'|'aao', text, why, n, sure }
+    //   sure = genug Fälle (REC_SURE), sonst nur Hinweis (ab REC_MIN). Unter REC_LOG Einsätzen nur die Kauf-Empfehlung.
+    // ---------------------------------------------------------------
+    const REC_LOG = 30;   // ab so vielen gesammelten Einsätzen Empfehlungen aus dem Protokoll
+    const REC_MIN = 5;    // mindestens so viele Fälle für einen Hinweis
+    const REC_SURE = 15;  // ab so vielen Fällen „sicher“
+    const median = (arr) => { const s = arr.slice().sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : 0; };
+    // Häufigste nächste Wache zu einer Menge Einsätze
+    function commonStation(entries, buildings) {
+        const by = new Map();
+        for (const e of entries) {
+            if (!e.la || !e.lo) continue;
+            const st = nearestStation({ la: e.la, lo: e.lo }, buildings);
+            if (!st) continue;
+            const o = by.get(st.b.id) || { b: st.b, n: 0 };
+            o.n++;
+            by.set(st.b.id, o);
+        }
+        return [...by.values()].sort((a, b) => b.n - a.n)[0] || null;
+    }
+    // AAO schickt zu wenig: nur Einsätze mit genau einer vorgeschlagenen AAO. [{ id, caption, n, under: {r: anzahl} }]
+    function logAaoShort(list, aaos, typeClasses) {
+        const byId = new Map(aaos.map((a) => [String(a.id), a]));
+        const out = {};
+        for (const e of list) {
+            const ids = [...new Set((e.pk || []).map(String))];
+            if (ids.length !== 1 || !byId.has(ids[0])) continue;
+            const a = byId.get(ids[0]);
+            const o = out[ids[0]] = out[ids[0]] || { id: ids[0], caption: a.caption, n: 0, under: {} };
+            o.n++;
+            const prov = aaoProvides(a, typeClasses);
+            for (const [r, n] of Object.entries(e.need || {})) if ((prov[r] || 0) < n) o.under[r] = (o.under[r] || 0) + 1;
+        }
+        return Object.values(out);
+    }
+    function buildRecommendations(log, ctx) {
+        const { rank, aaos = [], typeClasses = {}, buildings = [], reqName = (r) => r, label = (k) => k } = ctx;
+        const recs = [];
+        const sure = (n) => n >= REC_SURE;
+        // Kauf: braucht kein Protokoll
+        // je gekaufter Wache/Erweiterung die meisten neuen Einsatzarten (bei Gleichstand mehr Ø Credits)
+        const top = rank && rank.rows && rank.rows.slice().sort((a, b) => (b.n / b.add - a.n / a.add) || (b.credits - a.credits))[0];
+        if (top) recs.push({ kind: 'kauf', n: top.n, sure: true,
+            text: `+${top.add} ${label(top.key)} schaltet ${top.n} neue Einsatzarten frei (Ø ${Math.round(top.credits).toLocaleString('de-DE')} Credits).`,
+            why: `Meiste neue Einsatzarten je Kauf; z. B. ${top.sample.slice(0, 3).join(', ')}.` });
+        if (log.length < REC_LOG) return recs;
+        // Fahrzeuge: oft zu wenig frei
+        const sh = logShortages(log);
+        for (const [r, o] of Object.entries(sh)) {
+            if (o.short < REC_MIN || o.short / o.missions < 0.2) continue;
+            const shortE = log.filter((e) => e.need && e.need[r] && ((e.cnt && e.cnt[r]) || 0) < e.need[r]);
+            const gap = Math.max(1, median(shortE.map((e) => e.need[r] - ((e.cnt && e.cnt[r]) || 0))));
+            const st = commonStation(shortE, buildings);
+            recs.push({ kind: 'fahrzeug', n: o.short, sure: sure(o.short),
+                text: `${gap} × ${reqName(r)} mehr${st ? `, am besten auf ${st.b.caption}` : ''}.`,
+                why: `Bei ${o.short} von ${o.missions} Einsätzen war zu wenig frei (${Math.round(o.short / o.missions * 100)} %)${st ? `; ${st.n} davon lagen am nächsten an ${st.b.caption}` : ''}.` });
+        }
+        // Standorte: Gegenden mit weiten Wegen
+        for (const c of logGapCells(log)) {
+            if (c.n < REC_MIN) continue;
+            const st = nearestStation(c, buildings);
+            const topR = Object.entries(c.r).sort((a, b) => b[1] - a[1]).slice(0, 3);
+            const where = st ? `ca. ${st.d.toFixed(0)} km ${st.dir} von ${st.b.caption}` : `${c.la.toFixed(3)}, ${c.lo.toFixed(3)}`;
+            const far = !st || st.d > 5;
+            // schon als Fahrzeug-Empfehlung für dieselbe Wache drin → nicht doppelt
+            if (!far && recs.some((x) => x.kind === 'fahrzeug' && x.text.includes(reqName(topR[0][0])) && x.text.includes(st.b.caption))) continue;
+            recs.push({ kind: 'standort', n: c.n, sure: sure(c.n),
+                text: far ? `Neue Wache prüfen: ${where}.` : `${reqName(topR[0][0])} auf ${st.b.caption} stationieren.`,
+                why: `${c.n} Einsätze dort mit weitem oder keinem freien Fahrzeug: ${topR.map(([r, n]) => `${reqName(r)} ${n}×`).join(', ')}.` });
+        }
+        // AAO: schickt meist zu viel / zu wenig
+        for (const o of logAaoSurplus(log, aaos, typeClasses)) {
+            for (const [r, n] of Object.entries(o.over)) {
+                if (o.n < REC_MIN || n / o.n < 0.6) continue;
+                recs.push({ kind: 'aao', n, sure: sure(o.n),
+                    text: `AAO „${o.caption}“: ${reqName(r)} reduzieren.`,
+                    why: `Bei ${n} von ${o.n} Einsätzen schickte sie mehr ${reqName(r)} als nötig.` });
+            }
+        }
+        for (const o of logAaoShort(log, aaos, typeClasses)) {
+            for (const [r, n] of Object.entries(o.under)) {
+                if (n < REC_MIN || n / o.n < 0.4) continue;
+                recs.push({ kind: 'aao', n, sure: sure(o.n),
+                    text: `AAO „${o.caption}“: ${reqName(r)} ergänzen.`,
+                    why: `Bei ${n} von ${o.n} Einsätzen fehlte ${reqName(r)} in dieser AAO.` });
+            }
+        }
+        // sichere zuerst, dann nach Anzahl Fälle
+        return recs.sort((a, b) => (a.kind === 'kauf' ? -1 : b.kind === 'kauf' ? 1 : 0) || (b.sure - a.sure) || (b.n - a.n));
+    }
+
     async function loadEinsatzwert(btn) {
         if (ov.ewBusy) return;
         ov.ewBusy = true;
@@ -7160,7 +7253,16 @@
         const ao = logAaoSurplus(log, w.aaos, tc).slice(0, 10).map((o) => `<li><b>${esc(o.caption)}</b> (${o.n}× vorgeschlagen): mehr als nötig bei ${esc(Object.entries(o.over).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([r, n]) => `${reqName(r)} ${n}×`).join(', '))}</li>`).join('');
         const s5 = section('ew-aao', '🚨 Welche AAO schickt mehr als nötig?', `${few ? fewTxt : ''}
             ${ao ? `<ul>${ao}</ul><div class="lwp-sub">Grundlage: der AAO-Vorschlag des Planers im Einsatzfenster. Einsätze ohne passende AAO zeigt der Reiter AAO.</div>` : (few ? '' : statusLine('ok', 'Die vorgeschlagenen AAO passen genau.'))}`, false);
-        return `<div class="lwp-body">${loadBtn} <span class="lwp-sub">Stand ${esc(fmtDate(w.ts))}</span>${s1}${s2}${s3}${s5}</div>`;
+        // 0) Empfehlungen
+        const recs = buildRecommendations(log, { rank: w.rank, aaos: w.aaos, typeClasses: tc, buildings: ov.buildings, reqName, label: lbl });
+        const kindIcon = { kauf: '🛒', fahrzeug: '🚒', standort: '🗺️', aao: '🚨' };
+        const recRows = recs.slice(0, 15).map((r) => `<li>${kindIcon[r.kind] || '💡'} <b>${esc(r.text)}</b> ${r.kind === 'kauf' ? '' : r.sure ? `<span title="genug Fälle">✅ sicher (${r.n})</span>` : `<span title="noch wenige Fälle">❔ Hinweis (${r.n})</span>`}
+            <div class="lwp-sub">${esc(r.why)}</div></li>`).join('');
+        const s0 = section('ew-tipps', '💡 Empfehlungen', `
+            ${few ? statusLine('wip', `Sammelt noch: ${log.length} von ${REC_LOG} Einsätzen – bis dahin nur die Kauf-Empfehlung. Gezählt wird jedes Einsatzfenster, das du vor dem Alarmieren öffnest.`) : ''}
+            ${recRows ? `<ul class="lwp-rec">${recRows}</ul>` : statusLine('ok', 'Keine Empfehlung – es läuft rund.')}
+            <div class="lwp-sub">Nur Vorschläge – kaufen, stationieren und AAO ändern machst du selbst. ✅ ab ${REC_SURE} Fällen, ❔ ab ${REC_MIN}.</div>`);
+        return `<div class="lwp-body">${loadBtn} <span class="lwp-sub">Stand ${esc(fmtDate(w.ts))}</span>${s0}${s1}${s2}${s3}${s5}</div>`;
     }
     // ---------------------------------------------------------------
     // Abgleich zwischen Geräten (v0.37) über einen GEHEIMEN GitHub-Gist (Datei lwp-sync.json).
