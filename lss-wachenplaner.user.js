@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.42.1
+// @version      0.42.2
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -7333,18 +7333,65 @@
         const deg = (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360;
         return { ...best, dir: DIRS[Math.round(deg / 45) % 8] };
     }
-    // Welche AAO schickt (laut Vorschlag) mehr als der Einsatz braucht? [{ id, caption, n, over: {r: anzahl Einsätze} }]
+    // Einzelne Fahrzeuge einer AAO: [{ k: "c:klasse" | "t:typ", a: AAO mit genau diesem einen Fahrzeug }]
+    function aaoUnits(a) {
+        const out = [];
+        for (const [c, raw] of Object.entries(a.vehicle_classes || {})) {
+            if (c === 'equipment_mode') continue;
+            for (let i = 0; i < (Number(raw) || 0); i++) out.push({ k: `c:${c}`, a: { vehicle_classes: { [c]: 1 } } });
+        }
+        for (const [t, raw] of Object.entries(a.vehicle_types || {})) {
+            for (let i = 0; i < (Number(raw) || 0); i++) out.push({ k: `t:${t}`, a: { vehicle_types: { [t]: 1 } } });
+        }
+        // feste Zugfahrzeuge (kommen mit dem Anhänger) – eigene Fahrzeuge, die genauso überflüssig sein können
+        for (const [t, raw] of Object.entries(a._tractors || {})) {
+            for (let i = 0; i < (Number(raw) || 0); i++) out.push({ k: `t:${t}`, a: { _tractors: { [t]: 1 } } });
+        }
+        return out;
+    }
+    // Name eines Fahrzeugs aus aaoUnits (Klasse → Anforderungsname, Typ → Fahrzeugname aus dem Katalog)
+    function aaoUnitName(k, fallback = (x) => x) {
+        const id = k.slice(2);
+        if (k.startsWith('t:')) {
+            const cat = typeof ov !== 'undefined' && ov.catalog ? ov.catalog.vehicles || {} : {};
+            // Schlüssel kann eine Auswahl sein („[30,31]“ = HLF 20 oder LF 20)
+            return aaoTypeKeyIds(id).map((t) => (cat[t] || {}).caption || `Fahrzeugtyp ${t}`).join(' oder ');
+        }
+        const req = typeof AAO_REQ !== 'undefined' ? AAO_REQ : {};
+        if (req[id]) return req[id].label;
+        const hit = Object.values(req).find((d) => (d.classes || []).length === 1 && d.classes[0] === id)
+            || Object.values(req).find((d) => (d.classes || []).includes(id));
+        return hit ? hit.label : fallback(id);
+    }
+    // Welche AAO schickt (laut Vorschlag) Fahrzeuge, die der Einsatz nicht braucht?
+    // Je Einsatz: alle Fahrzeuge der vorgeschlagenen Knöpfe zusammen; eins nach dem anderen (zuletzt gedrückte zuerst)
+    // weglassen, solange der Bedarf trotzdem gedeckt bleibt – was so wegfallen kann, war überflüssig. Ein Fahrzeug, das
+    // mehrere Anforderungen zugleich erfüllt (FuStW zählt auch als „FuStW oder Zivi“), wird dabei nur einmal gezählt.
+    // → [{ id, caption, n (Einsätze mit diesem Knopf), over: { "c:klasse"/"t:typ": Einsätze mit überflüssigem Fahrzeug } }]
     function logAaoSurplus(list, aaos, typeClasses) {
         const byId = new Map(aaos.map((a) => [String(a.id), a]));
         const out = {};
         for (const e of list) {
-            for (const id of new Set((e.pk || []).map(String))) {
+            const picks = (e.pk || []).map(String).filter((id) => byId.has(id));
+            if (!picks.length) continue;
+            for (const id of new Set(picks)) {
                 const a = byId.get(id);
-                if (!a) continue;
-                const o = out[id] = out[id] || { id, caption: a.caption, n: 0, over: {} };
-                o.n++;
-                const prov = aaoProvides(a, typeClasses);
-                for (const [r, n] of Object.entries(prov)) if (n > ((e.need || {})[r] || 0)) o.over[r] = (o.over[r] || 0) + 1;
+                (out[id] = out[id] || { id, caption: a.caption, n: 0, over: {} }).n++;
+            }
+            const need = e.need || {};
+            const units = picks.flatMap((id) => aaoUnits(byId.get(id)).map((u) => ({ ...u, id, prov: aaoProvides(u.a, typeClasses) })));
+            const tot = {};
+            for (const u of units) for (const [r, n] of Object.entries(u.prov)) tot[r] = (tot[r] || 0) + n;
+            // was der Vorschlag deckt, muss gedeckt bleiben (mehr als verlangt zählt nicht)
+            const keep = Object.fromEntries(Object.entries(need).map(([r, n]) => [r, Math.min(n, tot[r] || 0)]));
+            const seen = new Set();
+            for (const u of units.slice().reverse()) {
+                if (Object.entries(u.prov).some(([r, n]) => keep[r] && (tot[r] - n) < keep[r])) continue;
+                for (const [r, n] of Object.entries(u.prov)) tot[r] -= n;
+                const key = `${u.id}|${u.k}`;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                out[u.id].over[u.k] = (out[u.id].over[u.k] || 0) + 1;
             }
         }
         return Object.values(out).filter((o) => Object.keys(o.over).length).sort((a, b) => b.n - a.n);
@@ -7424,11 +7471,11 @@
         }
         // AAO: schickt meist zu viel / zu wenig
         for (const o of logAaoSurplus(log, aaos, typeClasses)) {
-            for (const [r, n] of Object.entries(o.over)) {
+            for (const [k, n] of Object.entries(o.over)) {
                 if (o.n < REC_MIN || n / o.n < 0.6) continue;
                 recs.push({ kind: 'aao', n, sure: sure(o.n),
-                    text: `AAO „${o.caption}“: ${reqName(r)} reduzieren.`,
-                    why: `Bei ${n} von ${o.n} Einsätzen schickte sie mehr ${reqName(r)} als nötig.` });
+                    text: `AAO „${o.caption}“: ${aaoUnitName(k, reqName)} herausnehmen.`,
+                    why: `Bei ${n} von ${o.n} Einsätzen wurde dieses Fahrzeug nicht gebraucht.` });
             }
         }
         for (const o of logAaoShort(log, aaos, typeClasses)) {
@@ -7518,9 +7565,9 @@
         const s3 = section('ew-karte', '🗺️ Wo dauert es lange?', `${few ? fewTxt : ''}
             ${cells ? `<ul>${cells}</ul><div class="lwp-sub">Einsätze, bei denen das nächste freie Fahrzeug weiter als ${SLOW_KM} km weg war (oder keins in der Liste), gruppiert in ~5-km-Feldern.</div>` : (few ? '' : statusLine('ok', 'Keine Gegend mit auffällig weiten Wegen.'))}`, false);
         const tc = aaoClassStore().types;
-        const ao = logAaoSurplus(log, w.aaos, tc).slice(0, 10).map((o) => `<li><b>${esc(o.caption)}</b> (${o.n}× vorgeschlagen): mehr als nötig bei ${esc(Object.entries(o.over).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([r, n]) => `${reqName(r)} ${n}×`).join(', '))}</li>`).join('');
+        const ao = logAaoSurplus(log, w.aaos, tc).slice(0, 10).map((o) => `<li><b>${esc(o.caption)}</b> (${o.n}× vorgeschlagen): ${esc(Object.entries(o.over).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, n]) => `${aaoUnitName(k)} ${n === o.n ? 'jedes Mal' : `bei ${n} von ${o.n}`} nicht gebraucht`).join('; '))}</li>`).join('');
         const s5 = section('ew-aao', '🚨 Welche AAO schickt mehr als nötig?', `${few ? fewTxt : ''}
-            ${ao ? `<ul>${ao}</ul><div class="lwp-sub">Grundlage: der AAO-Vorschlag des Planers im Einsatzfenster. Einsätze ohne passende AAO zeigt der Reiter AAO.</div>` : (few ? '' : statusLine('ok', 'Die vorgeschlagenen AAO passen genau.'))}`, false);
+            ${ao ? `<ul>${ao}</ul><div class="lwp-sub">Grundlage: der AAO-Vorschlag des Planers im Einsatzfenster. „Nicht gebraucht“ = der Einsatz wäre auch ohne dieses Fahrzeug gedeckt gewesen. Einsätze ohne passende AAO zeigt der Reiter AAO.</div>` : (few ? '' : statusLine('ok', 'Die vorgeschlagenen AAO passen genau.'))}`, false);
         // 0) Empfehlungen
         const recs = buildRecommendations(log, { rank: w.rank, aaos: w.aaos, typeClasses: tc, buildings: ov.buildings, reqName, label: lbl });
         const kindIcon = { kauf: '🛒', fahrzeug: '🚒', standort: '🗺️', aao: '🚨' };
