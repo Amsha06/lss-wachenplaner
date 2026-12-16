@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.39.0
+// @version      0.40.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -3383,13 +3383,37 @@
         return specs;
     }
 
+    // Ausbildungen einer Gruppe von Wachen aus den gelesenen Personallisten (lwp_train): Ausbildungen, die ≥ CORE_SHARE
+    // der gelesenen Wachen haben, mit der häufigsten Anzahl. → { trainings, known } (known = Wachen mit gelesener Liste)
+    function commonTrainings(stations, buildingType, train = loadTrainCache()) {
+        const allowed = new Set(trainingsForType(ov.catalog, buildingType).map((x) => x.key));
+        const known = stations.filter((b) => train[b.id] && train[b.id].counts);
+        const per = {};
+        for (const b of known) {
+            for (const [k, n] of Object.entries(train[b.id].counts)) if (n > 0 && allowed.has(k)) (per[k] = per[k] || []).push(n);
+        }
+        const trainings = {};
+        for (const [k, arr] of Object.entries(per)) if (arr.length / known.length >= CORE_SHARE) trainings[k] = Number(mode(arr)[0]);
+        return { trainings, known: known.length };
+    }
+
     function computeSuggestions() {
         const out = [];
+        const train = loadTrainCache();
         const byType = {};
-        for (const b of ov.buildings) (byType[b.building_type] = byType[b.building_type] || []).push(b);
-        for (const [type, stations] of Object.entries(byType)) {
+        // Spezialisierte Wachen (Spiel: building.specialization, z. B. Wasserrettung, Flughafen, Werkfeuerwehr) haben ein
+        // eigenes Muster → eigene Gruppe, schon ab 1 Wache; sie verwässern sonst auch die normale Feuerwache
+        const specOf = (b) => (b.specialization && b.specialization.active && b.specialization.type) || '';
+        for (const b of ov.buildings) {
+            const g = `${b.building_type}|${specOf(b)}`;
+            (byType[g] = byType[g] || []).push(b);
+        }
+        for (const [group, stations] of Object.entries(byType)) {
+            const [type, spec] = group.split('|');
             const catB = ov.catalog.buildings[type];
-            if (!catB || catB.school !== undefined || catB.isDispatchCenter || catB.isStagingArea || stations.length < 2) continue;
+            if (!catB || catB.school !== undefined || catB.isDispatchCenter || catB.isStagingArea || stations.length < (spec ? 1 : 2)) continue;
+            const specCaption = spec ? String(stations[0].specialization.caption || spec).replace(/-?Spezialisierung$/, '').trim() : '';
+            const baseName = spec ? `${catB.caption} (${specCaption})` : catB.caption;
             const ign = ignoredFor(catB, ov.catalog);
             const n = stations.length;
             const extsOf = (b) => (b.extensions || []).map((e) => String(e.type_id)).filter((id) => !ign.exts.has(id));
@@ -3401,35 +3425,54 @@
             const extCount = {};
             stations.forEach((b) => extsOf(b).forEach((id) => { extCount[id] = (extCount[id] || 0) + 1; }));
             const core = Object.keys(extCount).filter((id) => extCount[id] / n >= CORE_SHARE);
-            const variantExts = Object.keys(extCount).filter((id) => extCount[id] / n < CORE_SHARE && extCount[id] >= 2);
-
             // Fahrzeuge, die eine Variante freischaltet, gehören nicht in den Kern
             const unlockedBy = (id) => new Set(((catB.extensions || [])[id] || {}).unlocksVehicleTypes?.map(String) || []);
+            // Variante ab 2 Wachen; Sonder-Erweiterungen mit eigenen Fahrzeugen (Werkfeuerwehr, Flughafen …) schon ab 1 Wache
+            const variantExts = Object.keys(extCount).filter((id) => extCount[id] / n < CORE_SHARE && (extCount[id] >= 2 || (!spec && unlockedBy(id).size > 0)));
             const variantVehTypes = new Set(variantExts.flatMap((id) => [...unlockedBy(id)]));
             const coreVehicles = commonVehicles(stations, ov.vehByBuilding, ign.vehs);
             for (const t of variantVehTypes) delete coreVehicles[t];
 
             const make = (name, extIds, vehicles, matchStations) => ({
-                id: `${type}:${extIds.slice().sort().join(',')}`,
+                id: `${type}:${spec}:${extIds.slice().sort().join(',')}`,
                 name,
                 buildingType: Number(type),
                 level,
                 extensions: Object.fromEntries(extIds.map((id) => [id, true])),
                 vehicles,
                 vehicleSpecs: commonSpecs(matchStations, ov.vehByBuilding, vehicles, ov.catalog),
-                trainings: {},
+                ...(() => { const ct = commonTrainings(matchStations, type, train); return { trainings: ct.trainings, trainKnown: ct.known }; })(),
                 matches: matchStations,
             });
             const hasAll = (b, ids) => { const s = new Set(extsOf(b)); return ids.every((id) => s.has(id)); };
 
-            out.push(make(`${catB.caption} Basis`, core, coreVehicles, stations.filter((b) => hasAll(b, core))));
+            out.push(make(spec ? baseName : `${catB.caption} Basis`, core, coreVehicles, stations.filter((b) => hasAll(b, core))));
             for (const id of variantExts) {
                 const withIt = stations.filter((b) => extsOf(b).includes(id));
                 const extra = commonVehicles(withIt, ov.vehByBuilding, ign.vehs, unlockedBy(id));
-                out.push(make(`${catB.caption} + ${extensionCaption(catB, id)}`, [...core, id], { ...coreVehicles, ...extra }, withIt));
+                out.push(make(`${baseName} + ${extensionCaption(catB, id)}`, [...core, id], { ...coreVehicles, ...extra }, withIt));
             }
         }
         return out.sort((a, b) => typeCaption(ov.catalog, a.buildingType).localeCompare(typeCaption(ov.catalog, b.buildingType), 'de') || b.matches.length - a.matches.length);
+    }
+
+    // Wachen in Vorschlägen, deren Personalliste noch nicht gelesen ist
+    function suggestMissingTrain() {
+        const train = loadTrainCache();
+        const ids = new Set();
+        for (const s of suggest.list || []) for (const b of s.matches) if (!(train[b.id] && train[b.id].counts)) ids.add(String(b.id));
+        return [...ids];
+    }
+    async function suggestLoadTrain(btn) {
+        const ids = suggestMissingTrain();
+        btn.disabled = true;
+        for (const [i, id] of ids.entries()) {
+            btn.textContent = `Personal lesen … ${i + 1}/${ids.length}`;
+            try { await fetchTrainingCounts(id); } catch (e) { console.warn('[Wachenplaner] Personal nicht lesbar', id, e); }
+            await new Promise((r) => setTimeout(r, 250)); // Spielserver schonen
+        }
+        suggest.list = computeSuggestions();
+        renderOverview();
     }
 
     function renderSuggestions() {
@@ -3439,24 +3482,32 @@
             const exts = Object.keys(s.extensions).map((id) => extensionCaption(catB(s.buildingType), id));
             const vehs = Object.entries(s.vehicles).sort((a, b) => b[1] - a[1])
                 .map(([t, n]) => `${n}× ${(ov.catalog.vehicles[t] || {}).caption || t}${s.vehicleSpecs[t] ? ' (umgerüstet)' : ''}`);
+            const trs = Object.entries(s.trainings || {}).sort((a, b) => b[1] - a[1])
+                .map(([k, n]) => `${n}× ${trainingCaption(ov.catalog, k, catB(s.buildingType))}`);
+            const trTxt = !s.trainKnown ? '❔ noch nicht gelesen'
+                : `${trs.length ? trs.join(', ') : 'keine'}${s.trainKnown < s.matches.length ? ` (aus ${s.trainKnown} von ${s.matches.length} Wachen)` : ''}`;
             const done = suggest.created.has(s.id);
             return `<div class="lwp-row">
                 <div class="lwp-row-main">
                     <b>${esc(s.name)}</b> <span class="lwp-sub">passt zu ${s.matches.length} Wachen, z. B. ${esc(s.matches.slice(0, 3).map((b) => b.caption.trim()).join(', '))}</span>
                     <div class="lwp-sub">Stufe ${s.level ?? '–'}${exts.length ? `; Erweiterungen: ${esc(exts.join(', '))}` : '; keine Erweiterungen'}</div>
                     <div class="lwp-sub">Fahrzeuge: ${vehs.length ? esc(vehs.join(', ')) : 'keine'}</div>
+                    <div class="lwp-sub">Ausbildungen: ${esc(trTxt)}</div>
                 </div>
                 <div class="lwp-row-side">${done
         ? '<span class="lwp-chip lwp-ok">angelegt</span>'
         : `<button class="btn btn-danger btn-xs" data-lwp-sgcreate="${i}">Als Vorlage anlegen</button>`}</div>
             </div>`;
         }).join('');
+        const missing = suggestMissingTrain().length;
         const boxes = IGNORE_GROUPS.map((g) => `<label style="font-weight:normal;margin:0 12px 0 0"><input type="checkbox" data-lwp-sgignore="${g.id}" ${suggest.ignore[g.id] ? 'checked' : ''}> ${esc(g.label)} ignorieren</label>`).join('');
         return `<div class="lwp-group" style="margin:0 0 14px">
             <div class="lwp-group-head"><span>Vorschläge aus deinen Wachen</span><button class="btn btn-link btn-xs" data-lwp-sgclose>ausblenden</button></div>
             <div class="lwp-sub" style="margin:4px 0 6px">Kern = was mindestens ${Math.round(CORE_SHARE * 100)} % deiner Wachen eines Typs haben, mit der häufigsten Fahrzeuganzahl. Varianten = Erweiterungen, die mehrere, aber nicht die meisten Wachen haben.</div>
             <div style="margin-bottom:6px;font-size:12px">${boxes}</div>
-            ${cards || '<p class="lwp-empty">Keine Muster gefunden: Es braucht mindestens 2 Wachen desselben Typs.</p>'}
+            ${missing ? `<div style="margin-bottom:6px">${statusLine('unk', `Von ${missing} Wachen ist das Personal noch nicht gelesen – deren Ausbildungen fehlen in den Vorschlägen.`)}
+                <button class="btn btn-default btn-xs" data-lwp-sgtrain>Personal dieser ${missing} Wachen lesen (nur lesen, dauert ca. ${Math.ceil(missing * 0.6)} s)</button></div>` : ''}
+            ${cards || '<p class="lwp-empty">Keine Muster gefunden: Es braucht mindestens 2 Wachen desselben Typs (spezialisierte Wachen schon ab 1).</p>'}
         </div>`;
     }
 
@@ -3886,6 +3937,7 @@
                 renderOverview();
                 return;
             }
+            if (on('[data-lwp-sgtrain]')) { suggestLoadTrain(t.closest('[data-lwp-sgtrain]')); return; }
             if (on('[data-lwp-sgopen]')) { suggest.list = computeSuggestions(); suggest.created.clear(); renderOverview(); return; }
             if (on('[data-lwp-sgclose]')) { suggest.list = null; renderOverview(); return; }
             const sg = on('[data-lwp-sgcreate]');
