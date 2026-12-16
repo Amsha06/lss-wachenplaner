@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.40.1
+// @version      0.41.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -2124,6 +2124,33 @@
 .lwp-chip[data-lvl] .lwp-sym{font-size:15px}
 .lwp-chip.is-bad{background:rgba(200,40,40,.14)}.lwp-chip.is-warn,.lwp-chip.is-wip{background:rgba(224,161,0,.18)}.lwp-chip.is-ok{background:rgba(46,139,87,.14)}
 .lwp-aao-mark{display:inline-block;margin-right:4px;padding:0 5px;border-radius:3px;background:#1565c0;color:#fff;font-weight:700;box-shadow:0 0 0 1px #fff}
+/* Reiter Vorlagen: nach Wachentyp gruppiert, Fahrzeuge als Typ-Schilder wie im Spiel */
+.lwp-tplnew{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin:12px 0 4px;padding:9px 10px;background:var(--lwp-soft);border-radius:6px}
+.lwp-tplnew-form{display:flex;flex-wrap:wrap;gap:6px;align-items:center;flex:1 1 420px}
+.lwp-tplnew-form input{flex:1 1 200px;min-width:0}.lwp-tplnew-form select{flex:0 1 220px;min-width:0}
+.lwp-tplgroup{margin-top:16px}
+.lwp-tplgroup-head{display:flex;align-items:baseline;gap:8px;margin:0 0 8px;padding-left:8px;border-left:4px solid var(--lwp-red);font-size:14px;font-weight:700;line-height:1.3}
+.lwp-tplgroup-head span{font-size:11.5px;font-weight:400;opacity:.7}
+.lwp-tplgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:8px}
+.lwp-tplcard{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid var(--lwp-line);border-radius:6px;background:var(--lwp-bg)}
+.lwp-tplcard.is-used{border-color:rgba(46,139,87,.45)}
+.lwp-tplcard-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.lwp-tplcard-head h4{margin:0;font-size:14px;font-weight:700;line-height:1.3;overflow-wrap:anywhere}
+.lwp-tplcard-use{font-size:11.5px;white-space:nowrap;opacity:.7}
+.lwp-tplcard.is-used .lwp-tplcard-use{opacity:1;color:var(--lwp-ok);font-weight:600}
+.lwp-tplcard-facts{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:12px}
+.lwp-tplcard-line{line-height:1.4}
+.lwp-vtags{display:flex;flex-wrap:wrap;gap:4px}
+.lwp-vtag{display:inline-block;padding:1px 6px;border:1px solid rgba(127,127,127,.35);border-radius:3px;background:rgba(127,127,127,.1);font-size:11.5px;line-height:17px;white-space:nowrap}
+.lwp-vtag b{font-weight:700}
+.lwp-vtag.is-more{background:none;border-style:dashed;opacity:.8}
+.lwp-tplcard-actions{display:flex;align-items:center;gap:2px;margin-top:auto;padding-top:6px;border-top:1px solid var(--lwp-line)}
+.lwp-tplcard-actions .lwp-danger{margin-left:auto}
+.lwp-danger{color:var(--lwp-red)!important}
+.lwp-sgbox{margin:12px 0 18px;padding:10px 12px;border:1px dashed rgba(127,127,127,.45);border-radius:6px}
+.lwp-tplcard.is-suggest{background:var(--lwp-soft)}.lwp-tplcard.is-done{opacity:.6}
+.lwp-card.lwp-dark .lwp-danger{color:#ff7b7f!important}
+@media (max-width:600px){.lwp-tplgrid{grid-template-columns:1fr}}
 `;
 
     function injectStyles() {
@@ -3488,37 +3515,45 @@
         const catB = (t) => ov.catalog.buildings[t] || {};
         const cards = suggest.list.map((s, i) => {
             const exts = Object.keys(s.extensions).map((id) => extensionCaption(catB(s.buildingType), id));
-            const vehs = Object.entries(s.vehicles).sort((a, b) => b[1] - a[1])
-                .map(([t, n]) => `${n}× ${(ov.catalog.vehicles[t] || {}).caption || t}${s.vehicleSpecs[t] ? ' (umgerüstet)' : ''}`);
             const trs = Object.entries(s.trainings || {}).sort((a, b) => b[1] - a[1])
                 .map(([k, n]) => `${n}× ${trainingCaption(ov.catalog, k, catB(s.buildingType))}`);
             const trTxt = !s.trainKnown ? '❔ noch nicht gelesen'
                 : `${trs.length ? trs.join(', ') : 'keine'}${s.trainKnown < s.matches.length ? ` (aus ${s.trainKnown} von ${s.matches.length} Wachen)` : ''}`;
             const done = suggest.created.has(s.id);
-            return `<div class="lwp-row">
-                <div class="lwp-row-main">
-                    <b>${esc(s.name)}</b> <span class="lwp-sub">passt zu ${s.matches.length} Wachen, z. B. ${esc(s.matches.slice(0, 3).map((b) => b.caption.trim()).join(', '))}</span>
-                    <div class="lwp-sub">Stufe ${s.level ?? '–'}${exts.length ? `; Erweiterungen: ${esc(exts.join(', '))}` : '; keine Erweiterungen'}</div>
-                    <div class="lwp-sub">Fahrzeuge: ${vehs.length ? esc(vehs.join(', ')) : 'keine'}</div>
-                    <div class="lwp-sub">Ausbildungen: ${esc(trTxt)}</div>
-                </div>
-                <div class="lwp-row-side">${done
+            return `<article class="lwp-tplcard is-suggest${done ? ' is-done' : ''}">
+                <div class="lwp-tplcard-head"><h4>${esc(s.name)}</h4><span class="lwp-tplcard-use">passt zu ${s.matches.length} ${s.matches.length === 1 ? 'Wache' : 'Wachen'}</span></div>
+                <div class="lwp-sub">z. B. ${esc(s.matches.slice(0, 3).map((b) => b.caption.trim()).join(', '))}</div>
+                <div class="lwp-tplcard-facts"><span>🏗️ Stufe ${s.level ?? '–'}</span><span title="${esc(exts.join(', '))}">🧩 ${exts.length ? `${exts.length} ${exts.length === 1 ? 'Erweiterung' : 'Erweiterungen'}` : 'keine Erweiterungen'}</span></div>
+                <div class="lwp-vtags">${vehicleTagsHtml(s.vehicles, s.vehicleSpecs)}</div>
+                ${exts.length ? `<div class="lwp-sub lwp-tplcard-line">Erweiterungen: ${esc(exts.join(', '))}</div>` : ''}
+                <div class="lwp-sub lwp-tplcard-line">🎓 Ausbildungen: ${esc(trTxt)}</div>
+                <div class="lwp-tplcard-actions">${done
         ? '<span class="lwp-chip lwp-ok">angelegt</span>'
         : suggest.loading ? '<span class="lwp-sub">⏳ wartet auf Ausbildungen</span>'
             : `<button class="btn btn-danger btn-xs" data-lwp-sgcreate="${i}">Als Vorlage anlegen</button>`}</div>
-            </div>`;
+            </article>`;
         }).join('');
         const missing = suggestMissingTrain().length;
         const boxes = IGNORE_GROUPS.map((g) => `<label style="font-weight:normal;margin:0 12px 0 0"><input type="checkbox" data-lwp-sgignore="${g.id}" ${suggest.ignore[g.id] ? 'checked' : ''}> ${esc(g.label)} ignorieren</label>`).join('');
-        return `<div class="lwp-group" style="margin:0 0 14px">
+        return `<div class="lwp-group lwp-sgbox">
             <div class="lwp-group-head"><span>Vorschläge aus deinen Wachen</span><button class="btn btn-link btn-xs" data-lwp-sgclose>ausblenden</button></div>
             <div class="lwp-sub" style="margin:4px 0 6px">Kern = was mindestens ${Math.round(CORE_SHARE * 100)} % deiner Wachen eines Typs haben, mit der häufigsten Fahrzeuganzahl. Varianten = Erweiterungen, die mehrere, aber nicht die meisten Wachen haben.</div>
             <div style="margin-bottom:6px;font-size:12px">${boxes}</div>
             ${suggest.loading ? `<div style="margin-bottom:6px" data-lwp-sgprog>⏳ Ausbildungen werden gelesen … ${suggest.loading.i}/${suggest.loading.n} Wachen</div>`
         : missing ? `<div style="margin-bottom:6px">${statusLine('unk', `Von ${missing} Wachen ließ sich das Personal nicht lesen – deren Ausbildungen fehlen in den Vorschlägen.`)}
                 <button class="btn btn-default btn-xs" data-lwp-sgtrain>Nochmal lesen</button></div>` : ''}
-            ${cards || '<p class="lwp-empty">Keine Muster gefunden: Es braucht mindestens 2 Wachen desselben Typs (spezialisierte Wachen schon ab 1).</p>'}
+            ${cards ? `<div class="lwp-tplgrid">${cards}</div>` : '<p class="lwp-empty">Keine Muster gefunden: Es braucht mindestens 2 Wachen desselben Typs (spezialisierte Wachen schon ab 1).</p>'}
         </div>`;
+    }
+
+    // ---------- Reiter „Vorlagen“ ----------
+    // Fahrzeuge als Typ-Schilder wie in der Fahrzeugliste des Spiels („6× HLF 20“), die meisten zuerst
+    function vehicleTagsHtml(vehicles, specs = {}, max = 10) {
+        const list = Object.entries(onlyPositive(vehicles)).sort((a, b) => b[1] - a[1]);
+        if (!list.length) return '<span class="lwp-sub">keine Fahrzeuge geplant</span>';
+        const tag = ([t, n]) => `<span class="lwp-vtag"${specs[t] ? ' title="umgerüstet"' : ''}><b>${n}×</b> ${esc((ov.catalog.vehicles[t] || {}).caption || `Typ ${t}`)}${specs[t] ? ' ⚙' : ''}</span>`;
+        const rest = list.length - max;
+        return list.slice(0, max).map(tag).join('') + (rest > 0 ? `<span class="lwp-vtag is-more">+${rest} weitere Typen</span>` : '');
     }
 
     // ---------- Reiter „Vorlagen“ ----------
@@ -3526,42 +3561,64 @@
         if (ov.editTpl) return renderTemplateEditor();
         const usage = {};
         for (const p of Object.values(ov.store.buildings)) if (p.templateId) usage[p.templateId] = (usage[p.templateId] || 0) + 1;
-        const templates = Object.values(ov.store.templates)
-            .sort((a, b) => typeCaption(ov.catalog, a.buildingType).localeCompare(typeCaption(ov.catalog, b.buildingType), 'de') || a.name.localeCompare(b.name, 'de'));
         const types = Object.entries(ov.catalog.buildings)
             .map(([t, c]) => ({ t, caption: c.caption }))
             .sort((a, b) => a.caption.localeCompare(b.caption, 'de'));
 
-        const rows = templates.map((t) => {
-            const nExt = Object.keys(onlyTrue(t.extensions)).length;
-            const nVeh = Object.values(onlyPositive(t.vehicles)).reduce((s, n) => s + n, 0);
-            const nTrain = Object.keys(onlyPositive(t.trainings)).length;
-            return `<tr>
-                <td><b>${esc(t.name)}</b><div class="lwp-sub">${esc(typeCaption(ov.catalog, t.buildingType))}</div></td>
-                <td class="lwp-right">${t.level ?? '–'}</td><td class="lwp-right">${nExt}</td><td class="lwp-right">${nVeh}</td><td class="lwp-right">${nTrain}</td>
-                <td class="lwp-right"><b>${usage[t.id] || 0}</b></td>
-                <td class="lwp-right" style="white-space:nowrap">
-                    <button class="btn btn-default btn-xs" data-lwp-tpledit="${esc(t.id)}">Bearbeiten</button>
-                    <button class="btn btn-default btn-xs" data-lwp-tplcopy="${esc(t.id)}">Duplizieren</button>
-                    <button class="btn btn-link btn-xs" data-lwp-tpldel="${esc(t.id)}" style="color:#C4161C">Löschen</button>
-                </td></tr>`;
-        }).join('');
+        // nach Wachentyp gruppiert
+        const groups = {};
+        for (const t of Object.values(ov.store.templates)) (groups[t.buildingType] = groups[t.buildingType] || []).push(t);
+        const groupHtml = Object.entries(groups)
+            .sort((a, b) => typeCaption(ov.catalog, a[0]).localeCompare(typeCaption(ov.catalog, b[0]), 'de'))
+            .map(([type, list]) => {
+                const catB = ov.catalog.buildings[type] || {};
+                const cards = list.sort((a, b) => a.name.localeCompare(b.name, 'de')).map((t) => {
+                    const exts = Object.keys(onlyTrue(t.extensions)).map((id) => extensionCaption(catB, id));
+                    const trs = Object.entries(onlyPositive(t.trainings)).sort((a, b) => b[1] - a[1])
+                        .map(([k, n]) => `${n}× ${trainingCaption(ov.catalog, k, catB)}`);
+                    const nVeh = Object.values(onlyPositive(t.vehicles)).reduce((s, n) => s + n, 0);
+                    const used = usage[t.id] || 0;
+                    return `<article class="lwp-tplcard${used ? ' is-used' : ''}">
+                        <div class="lwp-tplcard-head">
+                            <h4>${esc(t.name)}</h4>
+                            <span class="lwp-tplcard-use">${used ? `✔ an ${used} ${used === 1 ? 'Wache' : 'Wachen'}` : 'an keiner Wache'}</span>
+                        </div>
+                        <div class="lwp-tplcard-facts">
+                            <span title="Ausbaustufe">🏗️ Stufe ${t.level ?? '–'}</span>
+                            <span title="${esc(exts.join(', '))}">🧩 ${exts.length} ${exts.length === 1 ? 'Erweiterung' : 'Erweiterungen'}</span>
+                            <span>🚒 ${nVeh} Fahrzeuge</span>
+                            <span title="${esc(trs.join(', '))}">🎓 ${trs.length ? `${trs.length} Ausbildungen` : 'keine Ausbildungen'}</span>
+                        </div>
+                        <div class="lwp-vtags">${vehicleTagsHtml(t.vehicles, t.vehicleSpecs || {})}</div>
+                        ${exts.length ? `<div class="lwp-sub lwp-tplcard-line">Erweiterungen: ${esc(exts.join(', '))}</div>` : ''}
+                        ${trs.length ? `<div class="lwp-sub lwp-tplcard-line">Ausbildungen: ${esc(trs.join(', '))}</div>` : ''}
+                        <div class="lwp-tplcard-actions">
+                            <button class="btn btn-default btn-xs" data-lwp-tpledit="${esc(t.id)}">Bearbeiten</button>
+                            <button class="btn btn-link btn-xs" data-lwp-tplcopy="${esc(t.id)}">Duplizieren</button>
+                            <button class="btn btn-link btn-xs lwp-danger" data-lwp-tpldel="${esc(t.id)}">Löschen</button>
+                        </div>
+                    </article>`;
+                }).join('');
+                return `<section class="lwp-tplgroup">
+                    <h3 class="lwp-tplgroup-head">${esc(typeCaption(ov.catalog, type))}<span>${list.length} ${list.length === 1 ? 'Vorlage' : 'Vorlagen'}</span></h3>
+                    <div class="lwp-tplgrid">${cards}</div>
+                </section>`;
+            }).join('');
 
         return `
-            <div class="lwp-toolbar">
-                <input type="text" class="form-control input-sm" data-lwp-newname placeholder="Name, z. B. Standard-Feuerwache" aria-label="Name der neuen Vorlage" style="min-width:240px">
-                <select class="form-control input-sm" data-lwp-newtype aria-label="Wachentyp">
-                    ${types.map((x) => `<option value="${esc(x.t)}">${esc(x.caption)}</option>`).join('')}
-                </select>
-                <button class="btn btn-danger btn-sm" data-lwp-tplnew>Vorlage anlegen</button>
-                <button class="btn btn-default btn-sm" data-lwp-sgopen style="margin-left:auto">Aus meinen Wachen vorschlagen</button>
-            </div>
             <div class="lwp-scroll">
+                <div class="lwp-tplnew">
+                    <div class="lwp-tplnew-form">
+                        <input type="text" class="form-control input-sm" data-lwp-newname placeholder="Name, z. B. Standard-Feuerwache" aria-label="Name der neuen Vorlage">
+                        <select class="form-control input-sm" data-lwp-newtype aria-label="Wachentyp">
+                            ${types.map((x) => `<option value="${esc(x.t)}">${esc(x.caption)}</option>`).join('')}
+                        </select>
+                        <button class="btn btn-danger btn-sm" data-lwp-tplnew>Vorlage anlegen</button>
+                    </div>
+                    <button class="btn btn-default btn-sm" data-lwp-sgopen>Aus meinen Wachen vorschlagen</button>
+                </div>
                 ${renderSuggestions()}
-                <table class="lwp-table">
-                    <thead><tr><th>Vorlage</th><th class="lwp-right">Stufe</th><th class="lwp-right">Erweiterungen</th><th class="lwp-right">Fahrzeuge</th><th class="lwp-right">Ausbildungen</th><th class="lwp-right">Wachen</th><th></th></tr></thead>
-                    <tbody>${rows || '<tr><td colspan="7"><p class="lwp-empty">Noch keine Vorlagen. Leg oben eine an oder speichere eine fertige Wache als Vorlage.</p></td></tr>'}</tbody>
-                </table>
+                ${groupHtml || '<p class="lwp-empty">Noch keine Vorlagen. Leg oben eine an, lass dir welche aus deinen Wachen vorschlagen oder speichere eine fertige Wache als Vorlage.</p>'}
             </div>`;
     }
 
