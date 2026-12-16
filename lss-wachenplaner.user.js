@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.41.0
+// @version      0.42.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -2151,6 +2151,75 @@
 .lwp-tplcard.is-suggest{background:var(--lwp-soft)}.lwp-tplcard.is-done{opacity:.6}
 .lwp-card.lwp-dark .lwp-danger{color:#ff7b7f!important}
 @media (max-width:600px){.lwp-tplgrid{grid-template-columns:1fr}}
+/* ===== Design v0.42: eine Schrift, mehr Luft, weiche Flächen – Signalrot + Warnstreifen bleiben das Erkennungszeichen ===== */
+.lwp-card{--lwp-r:8px;--lwp-hover:rgba(127,127,127,.07);font-family:"Segoe UI",system-ui,-apple-system,Roboto,"Helvetica Neue",Arial,sans-serif;font-size:13px;line-height:1.45;color:#1f2328}
+.lwp-card.lwp-dark{color:#e4e6e8}
+.lwp-card.lwp-modal{border-radius:12px;box-shadow:0 18px 50px rgba(0,0,0,.35),0 2px 8px rgba(0,0,0,.15);border:none}
+.lwp-head{padding:10px 16px}
+.lwp-title{font-size:16px;letter-spacing:.1px}
+.lwp-head .btn{border-radius:6px;border:none;background:rgba(255,255,255,.92);color:#7a0d11;font-weight:600}
+.lwp-head .btn:hover,.lwp-head .btn:focus-visible{background:#fff}
+.lwp-card .btn{border-radius:6px;font-family:inherit}
+.lwp-card .btn-xs{padding:2px 8px}
+.lwp-card .btn-default{border-color:rgba(127,127,127,.35)}
+.lwp-card .btn-default:hover{background:var(--lwp-hover)}
+.lwp-card .form-control{border-radius:6px;font-family:inherit;box-shadow:none;border-color:rgba(127,127,127,.4)}
+.lwp-card .form-control:focus{border-color:var(--lwp-info);box-shadow:0 0 0 3px rgba(47,109,181,.18)}
+.lwp-card input[type=checkbox]{accent-color:var(--lwp-red)}
+/* Kennzahlen als Kacheln */
+.lwp-kpis{gap:10px;padding:12px 16px 4px}
+.lwp-kpi{min-width:120px;padding:8px 14px;border-radius:var(--lwp-r);background:var(--lwp-soft)}
+.lwp-kpi b{font-size:22px;font-weight:700;line-height:1.15}
+.lwp-kpi span{font-size:12px;opacity:.72}
+/* Reiterleiste */
+.lwp-tabs{gap:2px;padding:10px 16px 0;border-bottom:1px solid var(--lwp-line)}
+.lwp-tabs a{padding:7px 12px 8px;border-radius:6px 6px 0 0;opacity:.72;border-bottom:3px solid transparent;transition:background .12s}
+.lwp-tabs a:hover{opacity:1;background:var(--lwp-hover)}
+.lwp-tabs a.is-active{opacity:1;font-weight:700;border-bottom-color:var(--lwp-red);background:none}
+.lwp-scroll{padding:4px 16px 18px}
+.lwp-toolbar{gap:8px;padding:10px 16px}
+.lwp-bulk{margin:0 16px 8px;padding:8px 10px;border-radius:var(--lwp-r)}
+/* Tabellen */
+.lwp-table{font-size:12.5px;border-collapse:separate;border-spacing:0;margin-top:8px;border:1px solid var(--lwp-line);border-radius:var(--lwp-r)}
+.lwp-table th{background:var(--lwp-bg);box-shadow:inset 0 -1px var(--lwp-line);border-bottom:none;padding:9px 10px;font-size:12px;font-weight:600;opacity:1;color:inherit}
+.lwp-table th:first-child{border-top-left-radius:var(--lwp-r)}.lwp-table th:last-child{border-top-right-radius:var(--lwp-r)}
+.lwp-table td{padding:9px 10px}
+.lwp-table tbody tr:last-child td{border-bottom:none}
+.lwp-table tbody tr:hover td{background:var(--lwp-hover)}
+.lwp-table a{font-weight:600}
+/* Gruppen- und Abschnittsköpfe: roter Seitenbalken */
+.lwp-group{margin-top:16px}
+.lwp-group-head{align-items:center;padding:2px 0 2px 9px;border-bottom:none;border-left:4px solid var(--lwp-red);font-size:13.5px;font-weight:700;margin-bottom:6px}
+.lwp-section{margin:8px 0 16px}
+.lwp-section>summary{font-size:14px;font-weight:700;padding:6px 0 6px 9px;border-left:4px solid var(--lwp-red);list-style-position:inside}
+.lwp-section>summary:hover{background:var(--lwp-hover)}
+.lwp-row{padding:8px 4px;font-size:13px}
+.lwp-row:hover{background:var(--lwp-hover)}
+/* Hinweiszeilen, Kacheln, Kästen */
+.lwp-line{padding:7px 11px;border-radius:0 var(--lwp-r) var(--lwp-r) 0;font-size:12.5px;margin-bottom:6px}
+.lwp-warn,.lwp-diag,.lwp-ready,.lwp-cost{border-radius:0 var(--lwp-r) var(--lwp-r) 0;padding:8px 12px}
+.lwp-tiles{gap:12px;padding:14px 0}
+.lwp-tile{padding:12px 14px;border-radius:var(--lwp-r);border:1px solid var(--lwp-line);border-left-width:5px;transition:background .12s}
+.lwp-tile b{font-size:22px}
+.lwp-chip{border-radius:10px;padding:0 8px}
+.lwp-section-box{border-radius:var(--lwp-r)!important}
+.lwp-empty{font-size:13px;opacity:.8;margin:14px 0}
+.lwp-sub{font-size:12px;opacity:.7}
+@media (prefers-reduced-motion:reduce){.lwp-tabs a,.lwp-tile{transition:none}}
+@media (max-width:760px){.lwp-kpi{min-width:0;flex:1 1 40%}.lwp-tabs{padding:6px 8px 0}.lwp-scroll{padding:4px 8px 12px}}
+/* Reiter Wachen: offene Punkte als Liste mit Bezeichnung links */
+.lwp-details{font-size:12px;line-height:1.5}
+.lwp-kv{display:grid;grid-template-columns:110px 1fr;gap:8px;padding:1px 0}
+.lwp-kv b{font-weight:600;opacity:.75}
+.lwp-kv-warn{margin-bottom:3px;padding:2px 8px;border-radius:6px;background:rgba(224,161,0,.12)}
+/* Reiter Ausbaubar: Stufen-Balken (Strich = Planstufe), Kennzahlen in der Leiste */
+.lwp-lvlbar{position:relative;height:5px;margin:4px 0 0 auto;width:110px;border-radius:3px;background:var(--lwp-soft);box-shadow:inset 0 0 0 1px var(--lwp-line)}
+.lwp-lvlbar i{display:block;height:100%;border-radius:3px;background:var(--lwp-red)}
+.lwp-lvlbar u{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;background:currentColor;opacity:.7;text-decoration:none}
+.lwp-stat{display:inline-flex;align-items:baseline;gap:5px;padding:4px 10px;border-radius:var(--lwp-r);background:var(--lwp-soft);font-size:12px}
+.lwp-stat b{font-size:14px}
+.lwp-table tr.is-affordable td:first-child{box-shadow:inset 4px 0 var(--lwp-ok)}
+@media (max-width:760px){.lwp-kv{grid-template-columns:1fr;gap:0}}
 `;
 
     function injectStyles() {
@@ -2683,7 +2752,7 @@
             const status = r.status && r.group !== 'Ausstattung' ? ` ${r.status}` : '';
             byGroup.get(g).push(`${label}${status}`);
         }
-        for (const [g, items] of byGroup) lines.push(`<b>${esc(g)}:</b> ${esc(items.join(', '))}`);
+        for (const [g, items] of byGroup) lines.push(`<div class="lwp-kv"><b>${esc(g)}:</b><span>${esc(items.join(', '))}</span></div>`);
         if (unknown) lines.push(`<span class="lwp-sub">Ausbildungsstand nicht geladen (${unknown} Lehrgänge betroffen) – „Ausbildungsstand laden“ klicken</span>`);
         return lines;
     }
@@ -2700,15 +2769,15 @@
                     : '<span class="lwp-chip lwp-ok">erledigt</span>';
             const warn = e.warns.length ? ` <span class="lwp-chip lwp-wip lwp-nomark" title="${esc(e.warns.map(warnText).join('\n'))}">${SYM.warn} ${e.warns.length}</span>` : '';
             const details = [
-                ...e.warns.map((w) => `${w.ready ? SYM.ok : SYM.warn} ${esc(warnText(w))}`),
+                ...e.warns.map((w) => `<div class="lwp-kv-warn">${w.ready ? SYM.ok : SYM.warn} ${esc(warnText(w))}</div>`),
                 ...groupedOpen(e.open),
-            ].join('<br>');
+            ].join('');
             return `<tr>
                 <td><input type="checkbox" data-lwp-sel="${e.b.id}" ${ov.selected.has(String(e.b.id)) ? 'checked' : ''} aria-label="${esc(e.b.caption)} auswählen"></td>
                 <td><a href="/buildings/${e.b.id}" data-lwp-open="${e.b.id}"><b>${esc(e.b.caption)}</b></a><div class="lwp-sub">${esc(e.typeCaption)}${e.template ? `, Vorlage ${esc(e.template.name)}` : ''}</div></td>
                 <td style="white-space:nowrap">${status}${warn}</td>
                 <td class="lwp-right">${e.cost.total ? fmtCredits(e.cost.total) : '<span class="lwp-sub">–</span>'}</td>
-                <td style="font-size:12px">${details}</td></tr>`;
+                <td class="lwp-details">${details || '<span class="lwp-sub">nichts offen</span>'}</td></tr>`;
         }).join('');
 
         ov.el.querySelector('[data-lwp-ovbody]').innerHTML = body
@@ -2921,7 +2990,7 @@
             const plan = x.planLevel !== null ? (x.planLevel > x.lvl ? ` <span class="lwp-sub">· Plan: Stufe ${x.planLevel}</span>` : ' <span class="lwp-sub">· Plan erreicht</span>') : '';
             return `<tr class="${ok ? 'is-affordable' : ''}">
                 <td><a href="/buildings/${x.b.id}" data-lwp-open="${x.b.id}"><b>${esc(x.b.caption)}</b></a><div class="lwp-sub">${esc(x.typeCaption)}</div></td>
-                <td class="lwp-right">${x.lvl} / ${x.max}${plan}</td>
+                <td class="lwp-right"><div>${x.lvl} / ${x.max}${plan}</div><div class="lwp-lvlbar" aria-hidden="true"><i style="width:${Math.round((x.lvl / Math.max(1, x.max)) * 100)}%"></i>${x.planLevel > x.lvl ? `<u style="left:${Math.round((x.planLevel / Math.max(1, x.max)) * 100)}%"></u>` : ''}</div></td>
                 <td class="lwp-right">${x.next ? fmtCredits(x.next) : '–'}${ok ? '<span class="lwp-afford" title="mit deinem Kontostand bezahlbar">✅</span>' : ''}</td>
                 <td class="lwp-right lwp-sub">${x.toMax ? fmtCredits(x.toMax) : '–'}</td>
                 <td class="lwp-right"><a class="btn btn-default btn-xs" href="/buildings/${x.b.id}/expand#lwp-level=${x.lvl + 1}" data-lwp-href="/buildings/${x.b.id}/expand#lwp-level=${x.lvl + 1}">Stufe ${x.lvl + 1}</a></td></tr>`;
@@ -2932,7 +3001,9 @@
                     <option value="">Alle Gebäudetypen (${all.length})</option>
                     ${types.map(([t, cap]) => `<option value="${esc(t)}" ${t === f.type ? 'selected' : ''}>${esc(cap)} (${all.filter((x) => String(x.b.building_type) === t).length})</option>`).join('')}
                 </select>
-                <span>${list.length} Gebäude ausbaubar · nächste Stufe überall: ${fmtCredits(sumNext)} · bis Höchststufe: ${fmtCredits(sumMax)} Credits</span>
+                <span class="lwp-stat"><b>${list.length}</b> Gebäude ausbaubar</span>
+                <span class="lwp-stat"><b>${fmtCredits(sumNext)}</b> nächste Stufe überall</span>
+                <span class="lwp-stat"><b>${fmtCredits(sumMax)}</b> Credits bis Höchststufe</span>
             </div>
             <div class="lwp-scroll">
                 <table class="lwp-table">
