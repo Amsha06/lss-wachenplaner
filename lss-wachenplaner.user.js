@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.40.0
+// @version      0.40.1
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -3463,15 +3463,23 @@
         for (const s of suggest.list || []) for (const b of s.matches) if (!(train[b.id] && train[b.id].counts)) ids.add(String(b.id));
         return [...ids];
     }
-    async function suggestLoadTrain(btn) {
+    // Fehlende Personallisten lesen (nur GET, mit Pause) und Vorschläge neu berechnen – startet beim Öffnen der Vorschläge selbst
+    async function suggestLoadTrain() {
+        if (suggest.loading) return;
         const ids = suggestMissingTrain();
-        btn.disabled = true;
+        if (!ids.length) return;
+        suggest.loading = { i: 0, n: ids.length };
+        renderOverview();
         for (const [i, id] of ids.entries()) {
-            btn.textContent = `Personal lesen … ${i + 1}/${ids.length}`;
+            if (!suggest.list) break; // Vorschläge geschlossen
+            suggest.loading.i = i + 1;
+            const el = ov.el && ov.el.querySelector('[data-lwp-sgprog]');
+            if (el) el.textContent = `⏳ Ausbildungen werden gelesen … ${i + 1}/${ids.length} Wachen`;
             try { await fetchTrainingCounts(id); } catch (e) { console.warn('[Wachenplaner] Personal nicht lesbar', id, e); }
             await new Promise((r) => setTimeout(r, 250)); // Spielserver schonen
         }
-        suggest.list = computeSuggestions();
+        suggest.loading = null;
+        if (suggest.list) suggest.list = computeSuggestions();
         renderOverview();
     }
 
@@ -3496,7 +3504,8 @@
                 </div>
                 <div class="lwp-row-side">${done
         ? '<span class="lwp-chip lwp-ok">angelegt</span>'
-        : `<button class="btn btn-danger btn-xs" data-lwp-sgcreate="${i}">Als Vorlage anlegen</button>`}</div>
+        : suggest.loading ? '<span class="lwp-sub">⏳ wartet auf Ausbildungen</span>'
+            : `<button class="btn btn-danger btn-xs" data-lwp-sgcreate="${i}">Als Vorlage anlegen</button>`}</div>
             </div>`;
         }).join('');
         const missing = suggestMissingTrain().length;
@@ -3505,8 +3514,9 @@
             <div class="lwp-group-head"><span>Vorschläge aus deinen Wachen</span><button class="btn btn-link btn-xs" data-lwp-sgclose>ausblenden</button></div>
             <div class="lwp-sub" style="margin:4px 0 6px">Kern = was mindestens ${Math.round(CORE_SHARE * 100)} % deiner Wachen eines Typs haben, mit der häufigsten Fahrzeuganzahl. Varianten = Erweiterungen, die mehrere, aber nicht die meisten Wachen haben.</div>
             <div style="margin-bottom:6px;font-size:12px">${boxes}</div>
-            ${missing ? `<div style="margin-bottom:6px">${statusLine('unk', `Von ${missing} Wachen ist das Personal noch nicht gelesen – deren Ausbildungen fehlen in den Vorschlägen.`)}
-                <button class="btn btn-default btn-xs" data-lwp-sgtrain>Personal dieser ${missing} Wachen lesen (nur lesen, dauert ca. ${Math.ceil(missing * 0.6)} s)</button></div>` : ''}
+            ${suggest.loading ? `<div style="margin-bottom:6px" data-lwp-sgprog>⏳ Ausbildungen werden gelesen … ${suggest.loading.i}/${suggest.loading.n} Wachen</div>`
+        : missing ? `<div style="margin-bottom:6px">${statusLine('unk', `Von ${missing} Wachen ließ sich das Personal nicht lesen – deren Ausbildungen fehlen in den Vorschlägen.`)}
+                <button class="btn btn-default btn-xs" data-lwp-sgtrain>Nochmal lesen</button></div>` : ''}
             ${cards || '<p class="lwp-empty">Keine Muster gefunden: Es braucht mindestens 2 Wachen desselben Typs (spezialisierte Wachen schon ab 1).</p>'}
         </div>`;
     }
@@ -3937,8 +3947,8 @@
                 renderOverview();
                 return;
             }
-            if (on('[data-lwp-sgtrain]')) { suggestLoadTrain(t.closest('[data-lwp-sgtrain]')); return; }
-            if (on('[data-lwp-sgopen]')) { suggest.list = computeSuggestions(); suggest.created.clear(); renderOverview(); return; }
+            if (on('[data-lwp-sgtrain]')) { suggestLoadTrain(); return; }
+            if (on('[data-lwp-sgopen]')) { suggest.list = computeSuggestions(); suggest.created.clear(); renderOverview(); suggestLoadTrain(); return; }
             if (on('[data-lwp-sgclose]')) { suggest.list = null; renderOverview(); return; }
             const sg = on('[data-lwp-sgcreate]');
             if (sg) {
