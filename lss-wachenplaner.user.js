@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.42.0
+// @version      0.42.1
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -3917,11 +3917,11 @@
         }
         ov.el.style.display = 'block';
         ov.editTpl = null;
-        // Abgleich im Hintergrund; kam etwas von anderen Geräten, Pläne neu einlesen und neu zeichnen
-        syncNow().then((r) => {
-            if (!r || !r.here || !ov.entries) return;
-            ov.store = loadStore();
-            computeEntries();
+        // Abgleich im Hintergrund (beim Öffnen immer, auch kurz nach dem letzten); kam etwas von anderen Geräten
+        // (Pläne oder Einsätze), neu einlesen und neu zeichnen – sonst zeigt der Reiter Einsätze den alten Stand
+        syncNow(true).then((r) => {
+            if (!r || !(r.here || r.log) || !ov.entries) return;
+            if (r.here) { ov.store = loadStore(); computeEntries(); }
             if (ov.el.style.display !== 'none' && !ov.editTpl) renderOverview();
         }).catch(() => null);
         // Seit dem letzten Laden im Spiel umbesetzt (Zuweisungsseite merkt die Wache)? Dann deren Personalliste neu lesen
@@ -7489,6 +7489,11 @@
         const log = missionLogStore().list;
         const since = log.length ? fmtDate(log[0].t) : null;
         const few = log.length < 30;
+        // Abgleich-Stand: Protokoll kommt von allen Geräten (v0.39) – sichtbar machen, ob das hier klappt
+        const sc = syncCfg();
+        const syncTxt = !sc.token ? statusLine('unk', 'Abgleich auf diesem Gerät aus: Einsätze deiner anderen Geräte fehlen hier. Schlüssel im Reiter Sicherung eintragen.')
+            : sc.lastError ? statusLine('bad', `Abgleich fehlgeschlagen (${esc(sc.lastError)}): Einsätze anderer Geräte fehlen evtl.`)
+                : `<span class="lwp-sub">· ${log.length} Einsätze im Protokoll, mit deinen Geräten abgeglichen${sc.lastSync ? ` ${esc(fmtDate(sc.lastSync))}` : ''}</span>`;
         const fewTxt = statusLine('wip', `Erst ${log.length} Einsätze gesammelt${since ? ` (seit ${esc(since)})` : ''} – gezählt wird jedes Einsatzfenster, das du vor dem Alarmieren öffnest. Aussagekräftig ab etwa 30.`);
         const sh = logShortages(log);
         const shRows = Object.entries(sh).filter(([, o]) => o.short || o.slow).sort((a, b) => (b[1].short + b[1].slow) - (a[1].short + a[1].slow)).slice(0, 12)
@@ -7525,7 +7530,7 @@
             ${few ? statusLine('wip', `Sammelt noch: ${log.length} von ${REC_LOG} Einsätzen – bis dahin nur die Kauf-Empfehlung. Gezählt wird jedes Einsatzfenster, das du vor dem Alarmieren öffnest.`) : ''}
             ${recRows ? `<ul class="lwp-rec">${recRows}</ul>` : statusLine('ok', 'Keine Empfehlung – es läuft rund.')}
             <div class="lwp-sub">Nur Vorschläge – kaufen, stationieren und AAO ändern machst du selbst. ✅ ab ${REC_SURE} Fällen, ❔ ab ${REC_MIN}.</div>`);
-        return `<div class="lwp-scroll" style="padding-top:10px">${loadBtn} <span class="lwp-sub">Stand ${esc(fmtDate(w.ts))}</span>${s0}${s1}${s2}${s3}${s5}</div>`;
+        return `<div class="lwp-scroll" style="padding-top:10px">${loadBtn} <span class="lwp-sub">Stand ${esc(fmtDate(w.ts))}</span> ${syncTxt}${s0}${s1}${s2}${s3}${s5}</div>`;
     }
     // ---------------------------------------------------------------
     // Abgleich zwischen Geräten (v0.37) über einen GEHEIMEN GitHub-Gist (Datei lwp-sync.json).
@@ -7750,7 +7755,7 @@
                     else { const created = await ghApi('POST', '/gists', { description: SYNC_DESC, public: false, files }); setSyncCfg({ gistId: created.id }); }
                 }
                 setSyncCfg({ lastSync: Date.now(), lastError: null, dirty: false, lastHere: diff.here.length, lastThere: diff.there.length, lastLog: Math.max(0, newHere) });
-                return { ok: true, here: diff.here.length, there: diff.there.length };
+                return { ok: true, here: diff.here.length, there: diff.there.length, log: Math.max(0, newHere) };
             } catch (e) {
                 console.warn('[Wachenplaner] Abgleich', e);
                 setSyncCfg({ lastError: e.message, lastErrorTs: Date.now() });
