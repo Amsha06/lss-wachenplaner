@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.38.3
+// @version      0.39.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -6487,9 +6487,31 @@
     // { since, ids: [letzte Einsatz-IDs], c: { "866/abc": anzahl } } – Schlüssel wie in /einsaetze.json
     const SEEN_KEY = 'lwp_missionseen';
     const SEEN_MAX_IDS = 3000;
-    function missionSeenStore() {
+    const SEEN_PEERS_KEY = 'lwp_missionseen_peers'; // { geräteId: { since, c, m } } – per Abgleich von anderen Geräten (v0.39)
+    // Zählung DIESES Geräts; m = { einsatzId: schlüssel }, damit andere Geräte denselben Einsatz nicht doppelt zählen
+    function missionSeenOwn() {
         const s = GM_getValue(SEEN_KEY, null);
-        return s && s.c && Array.isArray(s.ids) ? s : { since: Date.now(), ids: [], c: {} };
+        return s && s.c && Array.isArray(s.ids) ? { m: {}, ...s } : { since: Date.now(), ids: [], c: {}, m: {} };
+    }
+    // Eigene + andere Geräte zusammen, jede Einsatz-ID nur einmal (soweit die ID noch bekannt ist)
+    function combineSeen(own, peers) {
+        const c = { ...own.c };
+        const ids = new Set(own.ids);
+        let since = own.since;
+        for (const p of Object.values(peers || {})) {
+            if (!p || !p.c) continue;
+            if (p.since && p.since < since) since = p.since;
+            for (const [k, n] of Object.entries(p.c)) c[k] = (c[k] || 0) + n;
+            for (const [id, k] of Object.entries(p.m || {})) {
+                if (!ids.has(id)) ids.add(id);
+                else if (c[k] > 0) c[k]--;
+            }
+        }
+        return { since, ids: [...ids], c };
+    }
+    // Zum Lesen (Auswertungen): alle Geräte zusammen
+    function missionSeenStore() {
+        return combineSeen(missionSeenOwn(), GM_getValue(SEEN_PEERS_KEY, null) || {});
     }
     // entries: [{ id, type, overlay }] → zählt jeden Einsatz (ID) nur einmal; gibt true zurück, wenn sich etwas änderte
     function recordSeen(store, entries) {
@@ -6500,10 +6522,14 @@
             const key = overlay ? `${type}/${overlay}` : String(type);
             store.c[key] = (store.c[key] || 0) + 1;
             store.ids.push(id);
+            if (store.m) store.m[id] = key;
             known.add(id);
             changed = true;
         }
-        if (store.ids.length > SEEN_MAX_IDS) store.ids = store.ids.slice(-SEEN_MAX_IDS);
+        if (store.ids.length > SEEN_MAX_IDS) {
+            store.ids = store.ids.slice(-SEEN_MAX_IDS);
+            if (store.m) { const keep = new Set(store.ids); for (const id of Object.keys(store.m)) if (!keep.has(id)) delete store.m[id]; }
+        }
         return changed;
     }
     // Im Spiel geprüft: .missionSideBarEntry[mission_id][mission_type_id][data-additive-overlays="abc"] in #missions
@@ -6511,7 +6537,7 @@
         let timer = null;
         const scan = () => {
             timer = null;
-            const s = missionSeenStore();
+            const s = missionSeenOwn();
             const entries = [...document.querySelectorAll('.missionSideBarEntry[mission_id]')].map((e) => ({
                 id: e.getAttribute('mission_id'), type: e.getAttribute('mission_type_id'), overlay: e.getAttribute('data-additive-overlays') || '',
             }));
@@ -7313,7 +7339,8 @@
     }
     // ---------------------------------------------------------------
     // Abgleich zwischen Geräten (v0.37) über einen GEHEIMEN GitHub-Gist (Datei lwp-sync.json).
-    // Abgeglichen: Pläne je Wache, Vorlagen, einige Einstellungen. Nicht: Spieldaten (Protokoll, Ausbildungsstand …).
+    // Abgeglichen: Pläne je Wache, Vorlagen, einige Einstellungen; seit v0.39 auch Einsatz-Protokoll und gesehene Einsätze
+    // (eigene Datei lwp-einsaetze.json). Nicht: Ausbildungsstand, Zwischenspeicher.
     // Je Eintrag ein Änderungszeitpunkt (lwp_syncmeta); beim Zusammenführen gewinnt je Eintrag der neuere, gelöschte
     // Einträge bleiben als „gelöscht“ markiert. Vor jedem Übernehmen fremder Änderungen: Schnappschuss (Reiter Sicherung).
     // Der Zugangsschlüssel (nur Recht „gist“) liegt nur auf diesem Gerät (lwp_synccfg), nie im Export/Gist.
@@ -7407,6 +7434,37 @@
         GM_setValue(SYNCMETA_KEY, meta);
     }
 
+    // --- Einsatz-Daten (v0.39): Einsatz-Protokoll + gesehene Einsätze, eigene Datei im selben Gist ---
+    // Protokoll: Vereinigung nach Einsatz-ID (beim selben Einsatz gilt das frühere Öffnen), höchstens MISSIONLOG_MAX.
+    // Gesehene Einsätze: jedes Gerät schreibt nur seinen eigenen Platz (seen[geräteId]); zusammengezählt wird beim Lesen
+    // (combineSeen), so zählt kein Abgleich doppelt.
+    const SYNC_FILE_M = 'lwp-einsaetze.json';
+    function syncDeviceId() {
+        let { dev } = syncCfg();
+        if (!dev) { dev = `d${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`; setSyncCfg({ dev }); }
+        return dev;
+    }
+    function mergeLogs(a, b) {
+        const byId = new Map();
+        for (const e of [...((a && a.list) || []), ...((b && b.list) || [])]) {
+            if (!e || !e.i) continue;
+            const o = byId.get(e.i);
+            if (!o || (e.t || 0) < (o.t || 0)) byId.set(e.i, e);
+        }
+        const list = [...byId.values()].sort((x, y) => (x.t || 0) - (y.t || 0)).slice(-MISSIONLOG_MAX);
+        const sinces = [a && a.since, b && b.since].filter(Boolean);
+        return { since: sinces.length ? Math.min(...sinces) : Date.now(), list };
+    }
+    // → { doc (fürs Gist), log (für hier), peers (andere Geräte, für hier) }
+    function mergeMissionDoc(localLog, ownSeen, dev, remote) {
+        const r = remote && typeof remote === 'object' ? remote : {};
+        const log = mergeLogs(localLog, r.log);
+        const seen = { ...(r.seen || {}), [dev]: { since: ownSeen.since, c: ownSeen.c, m: ownSeen.m || {} } };
+        const peers = { ...seen };
+        delete peers[dev];
+        return { doc: { version: 1, log, seen }, log, peers };
+    }
+
     // --- GitHub-Gist (nur mit Schlüssel) ---
     // Erst GM_xmlhttpRequest (Schlüssel für Seiten-Scripts unsichtbar). Blockt Tampermonkey die Adresse
     // (z. B. altes Lade-Script ohne @connect api.github.com), direkt per fetch – die GitHub-API erlaubt das (CORS).
@@ -7457,12 +7515,18 @@
         }
         return null;
     }
-    async function syncGistContent(g) {
-        const f = g && g.files && g.files[SYNC_FILE];
+    async function syncGistText(g, name) {
+        const f = g && g.files && g.files[name];
         if (!f) return null;
-        const text = f.truncated ? (await ghRaw('GET', f.raw_url, {}, undefined)).text : f.content;
-        const doc = JSON.parse(text || '{}');
+        return f.truncated ? (await ghRaw('GET', f.raw_url, {}, undefined)).text : f.content;
+    }
+    async function syncGistContent(g) {
+        const doc = JSON.parse((await syncGistText(g, SYNC_FILE)) || '{}');
         return doc && doc.items ? doc : null;
+    }
+    // Einsatz-Daten aus dem Gist; kaputte/fehlende Datei → null (wird dann neu geschrieben)
+    async function syncGistMissions(g) {
+        try { const d = JSON.parse((await syncGistText(g, SYNC_FILE_M)) || 'null'); return d && d.version ? d : null; } catch (e) { return null; }
     }
 
     let syncBusy = null;
@@ -7481,12 +7545,21 @@
                 const merged = mergeSync(local, remote);
                 const diff = syncDiff(local, merged, remote);
                 if (diff.here.length) { snapshot('vor Abgleich'); applySyncDoc(merged); }
-                if (diff.there.length || !g) {
-                    const files = { [SYNC_FILE]: { content: JSON.stringify(merged) } };
+                // Einsatz-Daten
+                const remoteM = g ? await syncGistMissions(g) : null;
+                const localLog = missionLogStore();
+                const mm = mergeMissionDoc(localLog, missionSeenOwn(), syncDeviceId(), remoteM);
+                const newHere = mm.log.list.length - localLog.list.length;
+                if (!sameJson(localLog, mm.log)) GM_setValue(MISSIONLOG_KEY, mm.log);
+                GM_setValue(SEEN_PEERS_KEY, mm.peers);
+                const files = {};
+                if (diff.there.length || !g) files[SYNC_FILE] = { content: JSON.stringify(merged) };
+                if (!sameJson(remoteM, mm.doc)) files[SYNC_FILE_M] = { content: JSON.stringify(mm.doc) };
+                if (Object.keys(files).length) {
                     if (g) await ghApi('PATCH', `/gists/${g.id}`, { files });
                     else { const created = await ghApi('POST', '/gists', { description: SYNC_DESC, public: false, files }); setSyncCfg({ gistId: created.id }); }
                 }
-                setSyncCfg({ lastSync: Date.now(), lastError: null, dirty: false, lastHere: diff.here.length, lastThere: diff.there.length });
+                setSyncCfg({ lastSync: Date.now(), lastError: null, dirty: false, lastHere: diff.here.length, lastThere: diff.there.length, lastLog: Math.max(0, newHere) });
                 return { ok: true, here: diff.here.length, there: diff.there.length };
             } catch (e) {
                 console.warn('[Wachenplaner] Abgleich', e);
@@ -7509,11 +7582,11 @@
         const c = syncCfg();
         const st = !c.token ? statusLine('unk', 'Abgleich aus – auf diesem Gerät ist kein Schlüssel eingetragen.')
             : c.lastError ? statusLine('bad', `Abgleich fehlgeschlagen (${esc(c.lastError)}${c.lastErrorTs ? `, ${esc(fmtDate(c.lastErrorTs))}` : ''}). Pläne bleiben hier gespeichert und werden beim nächsten Mal abgeglichen.`)
-                : c.lastSync ? statusLine('ok', `Abgeglichen ${esc(fmtDate(c.lastSync))}${c.lastHere ? ` · ${c.lastHere} Einträge von anderen Geräten übernommen` : ''}${c.lastThere ? ` · ${c.lastThere} hochgeladen` : ''}`)
+                : c.lastSync ? statusLine('ok', `Abgeglichen ${esc(fmtDate(c.lastSync))}${c.lastHere ? ` · ${c.lastHere} Einträge von anderen Geräten übernommen` : ''}${c.lastThere ? ` · ${c.lastThere} hochgeladen` : ''}${c.lastLog ? ` · ${c.lastLog} Einsätze von anderen Geräten ins Protokoll` : ''}`)
                     : statusLine('wip', 'Schlüssel eingetragen – noch nicht abgeglichen.');
         return `<div class="lwp-section-box" style="margin:10px 0;padding:8px 10px;border:1px solid var(--lwp-line);border-radius:6px">
             <b>🔄 Abgleich zwischen Geräten (GitHub-Gist)</b>
-            <div class="lwp-sub">Pläne, Vorlagen und Einstellungen gleich auf allen Geräten. Gespeichert in einem geheimen Gist deines GitHub-Kontos
+            <div class="lwp-sub">Pläne, Vorlagen, Einstellungen und Einsatz-Protokoll gleich auf allen Geräten. Gespeichert in einem geheimen Gist deines GitHub-Kontos
             (nicht auffindbar, aber für jeden lesbar, der die genaue Adresse kennt). Je Wache/Vorlage gewinnt die neuere Änderung; vorher wird ein Schnappschuss angelegt.</div>
             ${st}
             ${c.token ? `<div style="margin-top:6px"><button class="btn btn-default btn-xs" data-lwp-syncnow>Jetzt abgleichen</button>
@@ -7554,10 +7627,10 @@
         }
         return false;
     }
-    // Abgleich zwischen Geräten (nur mit Schlüssel): Hauptseite im Hintergrund, Wachenseite kurz abwarten (max. 4 s),
+    // Abgleich zwischen Geräten (nur mit Schlüssel): Hauptseite im Hintergrund (und alle 10 Min. fürs Einsatz-Protokoll), Wachenseite kurz abwarten (max. 4 s),
     // damit der Plan-Editor nicht mit einem veralteten Plan startet
     const syncFirst = (fn) => Promise.race([syncNow().catch(() => null), new Promise((r) => setTimeout(r, 4000))]).then(fn, fn);
-    if (IS_MAIN) { addMenuEntry(); initStartNotice(); initMissionSeen(); syncNow().catch(() => null); }
+    if (IS_MAIN) { addMenuEntry(); initStartNotice(); initMissionSeen(); syncNow().catch(() => null); setInterval(() => syncNow().catch(() => null), 10 * 60 * 1000); }
     else if (LEVEL_HASH) initLevel();
     else if (BUY_HASH) initBuy();
     else if (assignMatch) initAssign();
