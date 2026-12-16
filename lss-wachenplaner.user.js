@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.42.3
+// @version      0.43.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -1155,6 +1155,18 @@
         return { general, ab, abTypes };
     }
 
+    // Freie Stellplätze JETZT (Ist-Stufe, gebaute Erweiterungen, vorhandene Fahrzeuge) – v0.43
+    // → { free, total, abFree, abTotal } oder null, wenn der Gebäudetyp keine Stellplätze kennt
+    function freeParking(building, vehicles, catalog) {
+        const built = { ...building, extensions: (building.extensions || []).filter((e) => e.enabled !== false && e.available !== false) };
+        const cap = parkingCapacity({}, built, catalog);
+        if (!cap) return null;
+        let gen = 0;
+        let ab = 0;
+        for (const v of vehicles || []) { if (cap.abTypes.has(String(v.vehicle_type))) ab++; else gen++; }
+        return { free: cap.general - gen, total: cap.general, abFree: cap.ab - ab, abTotal: cap.ab };
+    }
+
     function compareParking(plan, building, catalog) {
         const planned = Object.values(plan.vehicles || {}).reduce((s, n) => s + Number(n), 0);
         if (!planned) return [];
@@ -2220,6 +2232,16 @@
 .lwp-stat b{font-size:14px}
 .lwp-table tr.is-affordable td:first-child{box-shadow:inset 4px 0 var(--lwp-ok)}
 @media (max-width:760px){.lwp-kv{grid-template-columns:1fr;gap:0}}
+.lwp-card.lwp-dark a{color:#8ab4ff}
+.lwp-card.lwp-dark a:hover{color:#b3ceff}
+.lwp-card.lwp-dark a[data-lwp-tab]{color:#c9cdd3}
+.lwp-card.lwp-dark a[data-lwp-tab].active,.lwp-card.lwp-dark .active>a[data-lwp-tab],.lwp-card.lwp-dark a[data-lwp-tab][aria-selected=true]{color:#fff}
+.lwp-card.lwp-dark .btn:not(.btn-success):not(.btn-danger):not(.btn-primary){background:#2d3035;color:#e8e8e8;border-color:#4a4f57}
+.lwp-card.lwp-dark .btn:not(.btn-success):not(.btn-danger):not(.btn-primary):hover{background:#383c42}
+.lwp-card.lwp-dark .form-control,.lwp-card.lwp-dark select,.lwp-card.lwp-dark input[type=text],.lwp-card.lwp-dark input[type=number]{background:#24272b;color:#e8e8e8;border-color:#4a4f57}
+.lwp-card.lwp-dark .lwp-danger{color:#ff8a8a}
+.lwp-card .lwp-usebar{display:inline-block;width:60px;height:7px;border-radius:4px;background:var(--lwp-soft);vertical-align:middle;position:relative;overflow:hidden;margin-right:4px}
+.lwp-card .lwp-usebar::after{content:'';position:absolute;left:0;top:0;bottom:0;width:var(--p);background:var(--lwp-red)}
 `;
 
     function injectStyles() {
@@ -2768,6 +2790,9 @@
                     ? `<span class="lwp-chip lwp-bad">${e.openN} offen</span>`
                     : '<span class="lwp-chip lwp-ok">erledigt</span>';
             const warn = e.warns.length ? ` <span class="lwp-chip lwp-wip lwp-nomark" title="${esc(e.warns.map(warnText).join('\n'))}">${SYM.warn} ${e.warns.length}</span>` : '';
+            const pk = freeParking(e.b, ov.vehByBuilding[e.b.id] || [], ov.catalog);
+            // negativ = Rechnung passt für diesen Gebäudetyp nicht (im Spiel gesehen: SEG, Polizeihubschrauber) → lieber nichts zeigen
+            const park = !pk || pk.free < 0 ? '' : `<div class="lwp-sub" style="margin-top:3px" title="Stellplätze: ${pk.total - pk.free} von ${pk.total} belegt${pk.abTotal ? `, Abrollbehälter ${pk.abTotal - pk.abFree} von ${pk.abTotal}` : ''}">🅿️ ${pk.free > 0 ? `${pk.free} frei` : 'voll'}${pk.abTotal ? ` · AB ${pk.abFree > 0 ? `${pk.abFree} frei` : 'voll'}` : ''}</div>`;
             const details = [
                 ...e.warns.map((w) => `<div class="lwp-kv-warn">${w.ready ? SYM.ok : SYM.warn} ${esc(warnText(w))}</div>`),
                 ...groupedOpen(e.open),
@@ -2775,7 +2800,7 @@
             return `<tr>
                 <td><input type="checkbox" data-lwp-sel="${e.b.id}" ${ov.selected.has(String(e.b.id)) ? 'checked' : ''} aria-label="${esc(e.b.caption)} auswählen"></td>
                 <td><a href="/buildings/${e.b.id}" data-lwp-open="${e.b.id}"><b>${esc(e.b.caption)}</b></a><div class="lwp-sub">${esc(e.typeCaption)}${e.template ? `, Vorlage ${esc(e.template.name)}` : ''}</div></td>
-                <td style="white-space:nowrap">${status}${warn}</td>
+                <td style="white-space:nowrap">${status}${warn}${park}</td>
                 <td class="lwp-right">${e.cost.total ? fmtCredits(e.cost.total) : '<span class="lwp-sub">–</span>'}</td>
                 <td class="lwp-details">${details || '<span class="lwp-sub">nichts offen</span>'}</td></tr>`;
         }).join('');
@@ -7289,6 +7314,23 @@
         }
         return out;
     }
+    // Wie oft wird welche Anforderung gebraucht? (v0.43) – Kauf-Rangliste aus den echten Einsätzen
+    // → [{ r, missions, share (0..1), max (höchste Anzahl in einem Einsatz), short (Einsätze mit zu wenig frei) }]
+    function logVehicleUse(list) {
+        const by = {};
+        for (const e of list) {
+            for (const [r, n] of Object.entries(e.need || {})) {
+                if (!(n > 0)) continue;
+                const o = by[r] = by[r] || { r, missions: 0, max: 0, short: 0 };
+                o.missions++;
+                if (n > o.max) o.max = n;
+                if ((e.cnt && e.cnt[r] || 0) < n) o.short++;
+            }
+        }
+        const total = list.length || 1;
+        return Object.values(by).map((o) => ({ ...o, share: o.missions / total }))
+            .sort((a, b) => b.missions - a.missions || b.short - a.short);
+    }
     // Häufigste Einsatzarten, bei denen etwas fehlte: [{ k, n, short: {r: anzahl} }]
     function logShortMissions(list) {
         const by = {};
@@ -7570,6 +7612,26 @@
         const s3 = section('ew-karte', '🗺️ Wo dauert es lange?', `${few ? fewTxt : ''}
             ${cells ? `<ul>${cells}</ul><div class="lwp-sub">Einsätze, bei denen das nächste freie Fahrzeug weiter als ${SLOW_KM} km weg war (oder keins in der Liste), gruppiert in ~5-km-Feldern.</div>` : (few ? '' : statusLine('ok', 'Keine Gegend mit auffällig weiten Wegen.'))}`, false);
         const tc = aaoClassStore().types;
+        // Fahrzeug-Wichtigkeit: wie oft gebraucht, wie viele hast du, wie oft war zu wenig frei
+        const owned = {};
+        const provT = new Map();
+        for (const list of Object.values(ov.vehByBuilding || {})) {
+            for (const v of list || []) {
+                const t = v.vehicle_type;
+                if (!provT.has(t)) provT.set(t, aaoProvides({ vehicle_types: { [t]: 1 } }, tc));
+                for (const r of Object.keys(provT.get(t))) owned[r] = (owned[r] || 0) + 1;
+            }
+        }
+        const use = logVehicleUse(log).slice(0, 25).map((o) => {
+            const pct = Math.round(o.share * 100);
+            const shortPct = Math.round(o.short / o.missions * 100);
+            const flag = o.short >= REC_MIN && shortPct >= 20 ? `🛑 ${o.short}× (${shortPct} %)` : o.short ? `${o.short}×` : '–';
+            return `<tr><td>${esc(reqName(o.r))}</td><td class="lwp-right"><span class="lwp-usebar" style="--p:${Math.max(2, pct)}%"></span> ${pct} %</td>
+                <td class="lwp-right">${o.missions}</td><td class="lwp-right">${o.max}</td><td class="lwp-right">${owned[o.r] || 0}</td><td class="lwp-right">${flag}</td></tr>`;
+        }).join('');
+        const s4 = section('ew-use', '🚒 Wie oft wird welches Fahrzeug gebraucht?', `${few ? fewTxt : ''}
+            ${use ? `<table class="lwp-table"><thead><tr><th>Anforderung</th><th class="lwp-right">Anteil Einsätze</th><th class="lwp-right">Einsätze</th><th class="lwp-right">max. auf einmal</th><th class="lwp-right">du hast</th><th class="lwp-right">zu wenig frei</th></tr></thead><tbody>${use}</tbody></table>
+                <div class="lwp-sub">Aus deinen gesammelten Einsätzen (alle Geräte), sichere und „vielleicht“-Anforderungen zusammen. 🛑 = in mindestens ${REC_MIN} Einsätzen und jedem fünften Fall zu wenig frei – ein Kauf lohnt sich dort am ehesten.</div>` : ''}`, false);
         const ao = logAaoSurplus(log, w.aaos, tc).slice(0, 10).map((o) => `<li><b>${esc(o.caption)}</b> (${o.n}× vorgeschlagen): ${esc(Object.entries(o.over).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, n]) => `${aaoUnitName(k)} ${n === o.n ? 'jedes Mal' : `bei ${n} von ${o.n}`} nicht gebraucht`).join('; '))}</li>`).join('');
         const s5 = section('ew-aao', '🚨 Welche AAO schickt mehr als nötig?', `${few ? fewTxt : ''}
             ${ao ? `<ul>${ao}</ul><div class="lwp-sub">Grundlage: der AAO-Vorschlag des Planers im Einsatzfenster. „Nicht gebraucht“ = der Einsatz wäre auch ohne dieses Fahrzeug gedeckt gewesen. Einsätze ohne passende AAO zeigt der Reiter AAO.</div>` : (few ? '' : statusLine('ok', 'Die vorgeschlagenen AAO passen genau.'))}`, false);
@@ -7582,7 +7644,7 @@
             ${few ? statusLine('wip', `Sammelt noch: ${log.length} von ${REC_LOG} Einsätzen – bis dahin nur die Kauf-Empfehlung. Gezählt wird jedes Einsatzfenster, das du vor dem Alarmieren öffnest.`) : ''}
             ${recRows ? `<ul class="lwp-rec">${recRows}</ul>` : statusLine('ok', 'Keine Empfehlung – es läuft rund.')}
             <div class="lwp-sub">Nur Vorschläge – kaufen, stationieren und AAO ändern machst du selbst. ✅ ab ${REC_SURE} Fällen, ❔ ab ${REC_MIN}.</div>`);
-        return `<div class="lwp-scroll" style="padding-top:10px">${loadBtn} <span class="lwp-sub">Stand ${esc(fmtDate(w.ts))}</span> ${syncTxt}${s0}${s1}${s2}${s3}${s5}</div>`;
+        return `<div class="lwp-scroll" style="padding-top:10px">${loadBtn} <span class="lwp-sub">Stand ${esc(fmtDate(w.ts))}</span> ${syncTxt}${s0}${s1}${s4}${s2}${s3}${s5}</div>`;
     }
     // ---------------------------------------------------------------
     // Abgleich zwischen Geräten (v0.37) über einen GEHEIMEN GitHub-Gist (Datei lwp-sync.json).
