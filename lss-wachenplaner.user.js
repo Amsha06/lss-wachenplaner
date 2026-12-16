@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.42.2
+// @version      0.42.3
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -7368,6 +7368,7 @@
     // weglassen, solange der Bedarf trotzdem gedeckt bleibt – was so wegfallen kann, war überflüssig. Ein Fahrzeug, das
     // mehrere Anforderungen zugleich erfüllt (FuStW zählt auch als „FuStW oder Zivi“), wird dabei nur einmal gezählt.
     // → [{ id, caption, n (Einsätze mit diesem Knopf), over: { "c:klasse"/"t:typ": Einsätze mit überflüssigem Fahrzeug } }]
+    const SURPLUS_SKIP = typeof HINT_SKIP !== 'undefined' ? HINT_SKIP : new Set(['ambulances']);
     function logAaoSurplus(list, aaos, typeClasses) {
         const byId = new Map(aaos.map((a) => [String(a.id), a]));
         const out = {};
@@ -7386,6 +7387,10 @@
             const keep = Object.fromEntries(Object.entries(need).map(([r, n]) => [r, Math.min(n, tot[r] || 0)]));
             const seen = new Set();
             for (const u of units.slice().reverse()) {
+                // Fahrzeuge, die der Planer gar nicht bewertet (keine bekannte Anforderung, oder nur RTW – den entscheidest
+                // du selbst), sind nie „überflüssig“
+                const rel = Object.keys(u.prov).filter((r) => !SURPLUS_SKIP.has(r));
+                if (!rel.length) continue;
                 if (Object.entries(u.prov).some(([r, n]) => keep[r] && (tot[r] - n) < keep[r])) continue;
                 for (const [r, n] of Object.entries(u.prov)) tot[r] -= n;
                 const key = `${u.id}|${u.k}`;
