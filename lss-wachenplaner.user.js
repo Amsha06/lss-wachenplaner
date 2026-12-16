@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.38.2
+// @version      0.38.3
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -5962,11 +5962,13 @@
             cands.push({ a, vec, sent: aaoVehicleCount(a), foreign });
         }
         const picks = [];
+        const used = new Map();
         let sent = 0;
         let covered = 0;
         for (let step = 0; step < AAO_MAX_PRESS && miss.some((n) => n > 0); step++) {
             let best = null;
             for (const c of cands) {
+                if (c.a._press !== undefined && (used.get(c) || 0) >= c.a._press) continue; // Fahrzeuge in der Liste aufgebraucht
                 let gain = 0;
                 for (let i = 0; i < keys.length; i++) gain += Math.min(miss[i], c.vec[i]);
                 if (gain <= 0) continue;
@@ -5980,6 +5982,7 @@
             if (!best) break;
             for (let i = 0; i < keys.length; i++) miss[i] = Math.max(0, miss[i] - best.c.vec[i]);
             picks.push(best.c.a);
+            used.set(best.c, (used.get(best.c) || 0) + 1);
             sent += best.c.sent;
             covered += best.gain;
         }
@@ -6543,6 +6546,44 @@
         }
         return out;
     }
+    // Freie Fahrzeuge der Alarmliste: { types: {typ: n}, classes: {klasse: n}, n } – Klassen = Attribute der Checkbox (im Spiel geprüft)
+    function listAvailability(doc) {
+        const types = {};
+        const classes = {};
+        let n = 0;
+        for (const cb of doc.querySelectorAll('input.vehicle_checkbox[vehicle_type_id]')) {
+            const t = cb.getAttribute('vehicle_type_id');
+            types[t] = (types[t] || 0) + 1;
+            for (const { name } of cb.attributes) if (!AAO_CB_BASE.has(name) && !name.startsWith('data-')) classes[name] = (classes[name] || 0) + 1;
+            n++;
+        }
+        return { types, classes, n };
+    }
+    // Kopie des Knopfs, die nur schickt, was die Liste hergibt (1.8 Bergrettung ohne Bergrettungsfahrzeuge in der Nähe = nichts).
+    // _press = Drücke, bis seine Fahrzeuge aufgebraucht sind (aaoBestCombo drückt nicht öfter).
+    function aaoCapped(aao, av) {
+        const vc = {};
+        const vt = {};
+        let press = 0;
+        const take = (n, have, set) => {
+            const k = Math.min(n, have);
+            if (!k) return;
+            set(k);
+            press = Math.max(press, Math.ceil(have / n));
+        };
+        for (const [c, raw] of Object.entries(aao.vehicle_classes || {})) {
+            const n = Number(raw) || 0;
+            if (!n || c === 'equipment_mode') continue;
+            const have = (av.classes[c] || 0) || (AAO_CLASS_PARTS[c] || []).reduce((s, p) => s + (av.classes[p] || 0), 0);
+            take(n, have, (k) => { vc[c] = k; });
+        }
+        for (const [key, raw] of Object.entries(aao.vehicle_types || {})) {
+            const n = Number(raw) || 0;
+            if (!n) continue;
+            take(n, aaoTypeKeyIds(key).reduce((s, t) => s + (av.types[t] || 0), 0), (k) => { vt[key] = k; });
+        }
+        return { ...aao, vehicle_classes: vc, vehicle_types: vt, _press: press };
+    }
     // Was vom Bedarf noch fehlt, wenn diese Fahrzeugtypen schon unterwegs/da sind
     const missionRest = (needs, typeCounts, typeClasses) => aaoMissing(needs, aaoProvides({ vehicle_types: typeCounts }, typeClasses));
 
@@ -6576,6 +6617,9 @@
             [missions, aaos] = await Promise.all([missionCache(), aaoListCached()]);
         } catch (e) { console.warn('[Wachenplaner] AAO-Hinweis: Daten nicht ladbar', e); return; }
         const tractors = tractorMapStored();
+        // Vorschlag nur aus Fahrzeugen, die in der Alarmliste frei sind; leere Liste (alles unterwegs/anderer Aufbau) → wie bisher
+        const av = listAvailability(document);
+        const aaosHere = av.n ? aaos.map((a) => aaoWithTractors(aaoCapped(a, av), tractors)) : null;
         aaos = aaos.map((a) => aaoWithTractors(a, tractors));
         const m = missions[overlay ? `${typeId}/${overlay}` : typeId] || missions[typeId];
         if (!m) return;
@@ -6631,15 +6675,18 @@
             show();
             return;
         }
-        const combo = aaoBestCombo(need, aaos, provOf);
+        const combo = aaoBestCombo(need, aaosHere || aaos, provOf);
         const noButton = combo.unfit.filter((r) => !aaos.some((a) => provOf(a)[r]));
-        const bigOnly = combo.unfit.filter((r) => !noButton.includes(r));
+        // Knopf vorhanden, aber seine Fahrzeuge stehen nicht frei in der Liste (zu weit weg, unterwegs)
+        const notListed = aaosHere ? combo.unfit.filter((r) => !noButton.includes(r) && !aaosHere.some((a) => provOf(a)[r])) : [];
+        const bigOnly = combo.unfit.filter((r) => !noButton.includes(r) && !notListed.includes(r));
         const level = noButton.length ? 'bad' : sumVals(combo.missing) ? 'warn' : combo.picks.length === 1 ? 'ok' : 'warn';
         // V1: Knöpfe vorne groß, Einzelheiten klein dahinter
         box.innerHTML = statusLine(level, `<span class="lwp-aao-chips">${combo.picks.length ? aaoPickChips(combo.picks) : '<b>kein Knopf passt</b>'}</span>`
             + `<span class="lwp-aao-detail"> 🚨 ${sent ? 'noch fehlt' : 'ganzer Einsatz'}: ${esc(missTxt(need))}`
             + (sumVals(combo.missing) ? ` · fehlt danach: ${esc(missTxt(combo.missing))}` : '')
             + (bigOnly.length ? ` · nur in ${esc([...new Set(bigOnly.flatMap((r) => aaos.filter((a) => provOf(a)[r]).map((a) => a.caption)))].slice(0, 3).join(', '))} (bringt fremde Fahrzeuge mit) – bei Bedarf einzeln schicken` : '')
+            + (notListed.length ? ` · nicht frei in der Fahrzeugliste: ${esc(notListed.map(reqName).join(', '))}` : '')
             + (noButton.length ? ` · kein Knopf für ${esc(noButton.map(reqName).join(', '))}` : '')
             + gameTxt + '</span>');
         show();
