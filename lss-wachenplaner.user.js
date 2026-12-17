@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.43.0
+// @version      0.43.1
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -6415,9 +6415,9 @@
     function renderAaoTab() {
         const a = ov.aao;
         const loadBtn = `<button class="btn btn-default btn-sm" data-lwp-aaoload>🚨 AAO prüfen${a && a.ts ? ' (neu)' : ''}</button>`;
-        if (!a) return `<div class="lwp-body"><p class="lwp-empty">Vergleicht deine AAO-Knöpfe mit den Anforderungen aller Einsätze, die du mit deinen Fahrzeugen bekommen kannst.
+        if (!a) return `<div class="lwp-scroll" style="padding-top:10px"><p class="lwp-empty">Vergleicht deine AAO-Knöpfe mit den Anforderungen aller Einsätze, die du mit deinen Fahrzeugen bekommen kannst.
             Liest nur – legt keine AAO an und alarmiert nichts.</p>${loadBtn}</div>`;
-        if (a.error) return `<div class="lwp-body">${statusLine('unk', `AAO-Prüfung nicht möglich: ${esc(a.error)}`)}${loadBtn}</div>`;
+        if (a.error) return `<div class="lwp-scroll" style="padding-top:10px">${statusLine('unk', `AAO-Prüfung nicht möglich: ${esc(a.error)}`)}${loadBtn}</div>`;
         const reqName = (r) => (AAO_REQ[r] ? AAO_REQ[r].label : r);
         const missTxt = (miss) => Object.entries(miss).map(([r, n]) => `${n}× ${reqName(r)}`).join(', ');
         const cnt = (l) => a.rows.filter((x) => x.level === l).length;
@@ -6441,7 +6441,7 @@
         const noAao = (a.noAao.length ? statusLine('warn', `Diese Fahrzeugtypen hast du, Einsätze verlangen sie, aber kein Knopf schickt sie: ${esc(a.noAao.map(typeName).join(', '))}`) : '')
             + ((a.noAaoNotNeeded || []).length ? statusLine('ok', `Ohne Knopf, aber von keinem Einsatz direkt verlangt (kein Knopf nötig): ${esc(a.noAaoNotNeeded.map(typeName).join(', '))}`) : '');
         const unk = a.unknownTypes.length ? statusLine('unk', `${pl(a.unknownTypes.length, 'Fahrzeugtyp', 'Fahrzeugtypen')} noch ohne gelernte AAO-Klassen (kamen in keinem offenen Einsatz vor): ${esc(a.unknownTypes.map(typeName).join(', '))} – Einsätze mit ihnen fehlen evtl. in der Liste.`) : '';
-        return `<div class="lwp-body">
+        return `<div class="lwp-scroll" style="padding-top:10px">
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
                 <span>${SYM.ok} ${cnt('ok')} mit einem Knopf · ${SYM.warn} ${cnt('warn')} mit mehreren Knöpfen/Drücken · ${SYM.bad} ${cnt('bad')} mit Fahrzeugart ohne passenden Knopf</span>
                 <span style="margin-left:auto">${loadBtn}</span>
