@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.43.2
+// @version      0.43.3
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -6859,15 +6859,12 @@
         const overlay = decodeURIComponent((href.match(/additive_overlays=([^&#]*)/) || [])[1] || '');
         learnTypeClasses(document); // nebenbei: Fahrzeugtyp → AAO-Klassen aktuell halten
         let missions;
-        let aaos;
+        let aaoRaw;
         try {
-            [missions, aaos] = await Promise.all([missionCache(), aaoListCached()]);
+            [missions, aaoRaw] = await Promise.all([missionCache(), aaoListCached()]);
         } catch (e) { console.warn('[Wachenplaner] AAO-Hinweis: Daten nicht ladbar', e); return; }
         const tractors = tractorMapStored();
-        // Vorschlag nur aus Fahrzeugen, die in der Alarmliste frei sind; leere Liste (alles unterwegs/anderer Aufbau) → wie bisher
-        const av = listAvailability(document);
-        const aaosHere = av.n ? aaos.map((a) => aaoWithTractors(aaoCapped(a, av), tractors)) : null;
-        aaos = aaos.map((a) => aaoWithTractors(a, tractors));
+        const aaos = aaoRaw.map((a) => aaoWithTractors(a, tractors));
         const m = missions[overlay ? `${typeId}/${overlay}` : typeId] || missions[typeId];
         if (!m) return;
         // Patienten, Mindestpersonal, Betroffene direkt unter dem AAO-Vorschlag (bzw. über den AAO-Knöpfen, wenn kein Vorschlag nötig)
@@ -6893,13 +6890,13 @@
             if (ph && ph.parentNode) ph.parentNode.insertBefore(pbox, ph);
             else (document.querySelector('#missing_text') || document.body).insertAdjacentElement('beforebegin', pbox);
         }
-        const tc = aaoClassStore().types;
-        const provCache = new Map();
-        const provOf = (a) => { if (!provCache.has(a)) provCache.set(a, aaoProvides(a, tc)); return provCache.get(a); };
+        const tc0 = aaoClassStore().types;
+        const provCache0 = new Map();
+        const provOf0 = (a) => { if (!provCache0.has(a)) provCache0.set(a, aaoProvides(a, tc0)); return provCache0.get(a); };
         const onScene = missionVehicleTypes(document);
         const sent = sumVals(onScene) > 0;
-        const need = missionNeedNow(m, onScene, tc);
-        if (!sent) logMissionOpen(document, overlay ? `${typeId}/${overlay}` : typeId, need, aaos, tc, provOf);
+        const need = missionNeedNow(m, onScene, tc0);
+        if (!sent) logMissionOpen(document, overlay ? `${typeId}/${overlay}` : typeId, need, aaos, tc0, provOf0);
         const game = ((document.querySelector('#missing_text') || {}).textContent || '').replace(/\s+/g, ' ').trim();
         const reqName = (r) => (AAO_REQ[r] ? AAO_REQ[r].label : r);
         const missTxt = (o) => Object.entries(o).map(([r, n]) => `${n}× ${reqName(r)}`).join(', ');
@@ -6922,34 +6919,63 @@
             show();
             return;
         }
-        const combo = aaoBestCombo(need, aaosHere || aaos, provOf);
-        const noButton = combo.unfit.filter((r) => !aaos.some((a) => provOf(a)[r]));
-        // Knopf vorhanden, aber seine Fahrzeuge stehen nicht frei in der Liste (zu weit weg, unterwegs)
-        const notListed = aaosHere ? combo.unfit.filter((r) => !noButton.includes(r) && !aaosHere.some((a) => provOf(a)[r])) : [];
-        const bigOnly = combo.unfit.filter((r) => !noButton.includes(r) && !notListed.includes(r));
-        const level = noButton.length ? 'bad' : sumVals(combo.missing) ? 'warn' : combo.picks.length === 1 ? 'ok' : 'warn';
-        // V1: Knöpfe vorne groß, Einzelheiten klein dahinter
-        box.innerHTML = statusLine(level, `<span class="lwp-aao-chips">${combo.picks.length ? aaoPickChips(combo.picks) : '<b>kein Knopf passt</b>'}</span>`
-            + `<span class="lwp-aao-detail"> 🚨 ${sent ? 'noch fehlt' : 'ganzer Einsatz'}: ${esc(missTxt(need))}`
-            + (sumVals(combo.missing) ? ` · fehlt danach: ${esc(missTxt(combo.missing))}` : '')
-            + (bigOnly.length ? ` · nur in ${esc([...new Set(bigOnly.flatMap((r) => aaos.filter((a) => provOf(a)[r]).map((a) => a.caption)))].slice(0, 3).join(', '))} (bringt fremde Fahrzeuge mit) – bei Bedarf einzeln schicken` : '')
-            + (notListed.length ? ` · nicht frei in der Fahrzeugliste: ${esc(notListed.map(reqName).join(', '))}` : '')
-            + (noButton.length ? ` · kein Knopf für ${esc(noButton.map(reqName).join(', '))}` : '')
-            + gameTxt + '</span>');
-        show();
-        // Vorgeschlagene Knöpfe nur sichtbar markieren (kein Klick – alarmieren bleibt deine Entscheidung):
-        // dicker blauer Rahmen mit weißem Innenring (auf roten/grünen Knöpfen gut sichtbar) + Marke „👉“ bzw. „👉 3×“ (✅/✖ in den Knöpfen sind von LSSM)
-        const presses = new Map();
-        for (const a of combo.picks) presses.set(String(a.id), (presses.get(String(a.id)) || 0) + 1);
-        for (const b of document.querySelectorAll('a[aao_id]')) {
-            const n = presses.get(String(b.getAttribute('aao_id')));
-            if (!n) continue;
-            b.classList.add('lwp-aao-pick');
-            const mark = document.createElement('span');
-            mark.className = 'lwp-aao-mark';
-            mark.textContent = n > 1 ? `👉 ${n}×` : '👉';
-            b.prepend(mark);
-        }
+        // Vorschlag aus den freien Fahrzeugen der Alarmliste. Die Liste wächst, wenn du „Mehr Fahrzeuge laden“ drückst
+        // (Fahrzeuganzeige begrenzt, weiter entfernte Fahrzeuge erst nach 1–2× Nachladen) → dann neu rechnen (v0.43.3).
+        // Leere Liste (alles unterwegs/anderer Aufbau) → wie bisher aus allen Knöpfen.
+        const render = () => {
+            learnTypeClasses(document);
+            const tc = aaoClassStore().types;
+            const provCache = new Map();
+            const provOf = (a) => { if (!provCache.has(a)) provCache.set(a, aaoProvides(a, tc)); return provCache.get(a); };
+            const av = listAvailability(document);
+            const aaosHere = av.n ? aaoRaw.map((a) => aaoWithTractors(aaoCapped(a, av), tractors)) : null;
+            // alte Markierungen weg (nur unsere: Rahmen + 👉)
+            for (const b of document.querySelectorAll('a.lwp-aao-pick')) {
+                b.classList.remove('lwp-aao-pick');
+                for (const mk of b.querySelectorAll('.lwp-aao-mark')) mk.remove();
+            }
+            const combo = aaoBestCombo(need, aaosHere || aaos, provOf);
+            const noButton = combo.unfit.filter((r) => !aaos.some((a) => provOf(a)[r]));
+            // Knopf vorhanden, aber seine Fahrzeuge stehen nicht frei in der Liste (zu weit weg, unterwegs)
+            const notListed = aaosHere ? combo.unfit.filter((r) => !noButton.includes(r) && !aaosHere.some((a) => provOf(a)[r])) : [];
+            const bigOnly = combo.unfit.filter((r) => !noButton.includes(r) && !notListed.includes(r));
+            const level = noButton.length ? 'bad' : sumVals(combo.missing) ? 'warn' : combo.picks.length === 1 ? 'ok' : 'warn';
+            // V1: Knöpfe vorne groß, Einzelheiten klein dahinter
+            box.innerHTML = statusLine(level, `<span class="lwp-aao-chips">${combo.picks.length ? aaoPickChips(combo.picks) : '<b>kein Knopf passt</b>'}</span>`
+                + `<span class="lwp-aao-detail"> 🚨 ${sent ? 'noch fehlt' : 'ganzer Einsatz'}: ${esc(missTxt(need))}`
+                + (sumVals(combo.missing) ? ` · fehlt danach: ${esc(missTxt(combo.missing))}` : '')
+                + (bigOnly.length ? ` · nur in ${esc([...new Set(bigOnly.flatMap((r) => aaos.filter((a) => provOf(a)[r]).map((a) => a.caption)))].slice(0, 3).join(', '))} (bringt fremde Fahrzeuge mit) – bei Bedarf einzeln schicken` : '')
+                + (notListed.length ? ` · nicht frei in der Fahrzeugliste: ${esc(notListed.map(reqName).join(', '))}` : '')
+                + (noButton.length ? ` · kein Knopf für ${esc(noButton.map(reqName).join(', '))}` : '')
+                + gameTxt + '</span>');
+            show();
+            // Vorgeschlagene Knöpfe nur sichtbar markieren (kein Klick – alarmieren bleibt deine Entscheidung):
+            // dicker blauer Rahmen mit weißem Innenring (auf roten/grünen Knöpfen gut sichtbar) + Marke „👉“ bzw. „👉 3×“ (✅/✖ in den Knöpfen sind von LSSM)
+            const presses = new Map();
+            for (const a of combo.picks) presses.set(String(a.id), (presses.get(String(a.id)) || 0) + 1);
+            for (const b of document.querySelectorAll('a[aao_id]')) {
+                const n = presses.get(String(b.getAttribute('aao_id')));
+                if (!n) continue;
+                b.classList.add('lwp-aao-pick');
+                const mark = document.createElement('span');
+                mark.className = 'lwp-aao-mark';
+                mark.textContent = n > 1 ? `👉 ${n}×` : '👉';
+                b.prepend(mark);
+            }
+            return av.n;
+        };
+        let listed = render();
+        // Nachgeladene Fahrzeuge erkennen: Anzahl der Fahrzeug-Häkchen ändert sich (eigene Änderungen am Kasten zählen nicht)
+        let timer = null;
+        new MutationObserver(() => {
+            if (timer) return;
+            timer = setTimeout(() => {
+                timer = null;
+                if (!box.isConnected) return;
+                const n = document.querySelectorAll('input.vehicle_checkbox[vehicle_type_id]').length;
+                if (n !== listed) listed = render();
+            }, 500);
+        }).observe(document.body, { childList: true, subtree: true });
     }
     // ---------------------------------------------------------------
     // Reiter „Umrüsten“: Fahrzeuge, die noch nicht auf deine übliche Umrüstung gebracht sind.
