@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.43.1
+// @version      0.43.2
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -2232,6 +2232,12 @@
 .lwp-stat b{font-size:14px}
 .lwp-table tr.is-affordable td:first-child{box-shadow:inset 4px 0 var(--lwp-ok)}
 @media (max-width:760px){.lwp-kv{grid-template-columns:1fr;gap:0}}
+/* v0.43.2: Jeder Reiter steckt in EINEM scrollbaren Bereich (zentral im Gerüst) – kein Reiter kann das Scrollen mehr vergessen.
+   Innen ist .lwp-scroll nur noch Abstand. Mindesthöhe: Ist der Kopf (Kennzahlen, Reiter, Hinweise) auf kleinen Bildschirmen
+   sehr hoch, scrollt das ganze Fenster mit – so bleibt der Inhalt immer erreichbar. */
+.lwp-modal{overflow:auto}
+.lwp-modal>.lwp-tabpane{flex:1 1 auto;min-height:min(260px,55vh);overflow:auto;-webkit-overflow-scrolling:touch}
+.lwp-modal>.lwp-tabpane .lwp-scroll{flex:none;overflow:visible}
 .lwp-card.lwp-dark a{color:#8ab4ff}
 .lwp-card.lwp-dark a:hover{color:#b3ceff}
 .lwp-card.lwp-dark a[data-lwp-tab]{color:#c9cdd3}
@@ -3919,7 +3925,7 @@
                 ${exportReminder()}
                 ${ov.tab === 'start' ? '' : overviewKpis()}
                 <nav class="lwp-tabs">${tabBtn('start', 'Übersicht')}${tabBtn('wachen', 'Wachen')}${tabBtn('schritte', 'Nächste Schritte')}${tabBtn('ausbau', 'Ausbaubar')}${tabBtn('besatzung', 'Besatzung')}${tabBtn('umruesten', 'Umrüsten')}${tabBtn('aao', 'AAO')}${tabBtn('einsaetze', 'Einsätze')}${tabBtn('kalender', 'Kalender')}${tabBtn('vorlagen', 'Vorlagen')}${tabBtn('sicherung', 'Sicherung')}</nav>
-                ${body}
+                <div class="lwp-tabpane" data-lwp-tabpane>${body}</div>
             </div>`;
         applyTheme(ov.el.querySelector('.lwp-card'));
         if (ov.tab === 'wachen' && !ov.assign) renderOverviewTable();
