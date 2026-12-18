@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.43.4
+// @version      0.44.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -3917,6 +3917,7 @@
                         : ov.tab === 'aao' ? renderAaoTab()
                         : ov.tab === 'einsaetze' ? renderEinsaetzeTab()
                         : ov.tab === 'umruesten' ? renderUmruestenTab()
+                        : ov.tab === 'dienst' ? renderDienstTab()
                         : renderVorlagenTab();
         ov.el.innerHTML = `
             <div class="lwp-card lwp-modal" role="dialog" aria-label="Wachenplaner">
@@ -3936,7 +3937,7 @@
                 ${DIAG.size ? `<div style="padding:8px 15px 0">${diagHtml()}</div>` : ''}
                 ${exportReminder()}
                 ${ov.tab === 'start' ? '' : overviewKpis()}
-                <nav class="lwp-tabs">${tabBtn('start', 'Übersicht')}${tabBtn('wachen', 'Wachen')}${tabBtn('schritte', 'Nächste Schritte')}${tabBtn('ausbau', 'Ausbaubar')}${tabBtn('besatzung', 'Besatzung')}${tabBtn('umruesten', 'Umrüsten')}${tabBtn('aao', 'AAO')}${tabBtn('einsaetze', 'Einsätze')}${tabBtn('kalender', 'Kalender')}${tabBtn('vorlagen', 'Vorlagen')}${tabBtn('sicherung', 'Sicherung')}</nav>
+                <nav class="lwp-tabs">${tabBtn('start', 'Übersicht')}${tabBtn('wachen', 'Wachen')}${tabBtn('schritte', 'Nächste Schritte')}${tabBtn('ausbau', 'Ausbaubar')}${tabBtn('besatzung', 'Besatzung')}${tabBtn('dienst', 'Dienst & Ausbau')}${tabBtn('umruesten', 'Umrüsten')}${tabBtn('aao', 'AAO')}${tabBtn('einsaetze', 'Einsätze')}${tabBtn('kalender', 'Kalender')}${tabBtn('vorlagen', 'Vorlagen')}${tabBtn('sicherung', 'Sicherung')}</nav>
                 <div class="lwp-tabpane" data-lwp-tabpane>${body}</div>
             </div>`;
         applyTheme(ov.el.querySelector('.lwp-card'));
@@ -4051,6 +4052,7 @@
             const on = (sel) => t.closest(sel);
             if (t === ov.el || on('[data-lwp-ovclose]')) { closeOverview(); return; }
             if (on('[data-lwp-syncsave],[data-lwp-syncnow],[data-lwp-syncoff]')) { syncBoxClick(t); return; }
+            if (ov.tab === 'dienst' && daClick(t)) return;
             if (on('[data-lwp-ovreload]')) { openOverview(true); return; }
             if (on('[data-lwp-ovexport]')) { exportData(); renderOverview(); return; }
             const dl = on('[data-lwp-bkdl]');
@@ -4188,6 +4190,7 @@
         });
         ov.el.addEventListener('change', (ev) => {
             const t = ev.target;
+            if (t.matches('[data-lwp-daq]')) { da.q = t.value; renderOverview(); return; }
             if (t.matches('[data-lwp-refitmode]')) {
                 const all = loadRefitTargets();
                 all[t.dataset.lwpRefitmode] = { mode: t.value };
@@ -7976,6 +7979,124 @@
             return true;
         }
         return false;
+    }
+    // ---------- Reiter „Dienst & Ausbau“ (v0.44.0) ----------
+    // Wachen und ihre Erweiterungen in einer Liste: Wache oder einzelne Erweiterung außer Dienst/in Dienst stellen,
+    // einzelne Erweiterung mit Credits bauen. Ein Klick = genau eine Spielaktion (vom Nutzer gewünscht, 19.12.2026).
+    // Keine Schleifen, kein „alle“-Knopf, nie Coins. Kaufen nur nach Rückfrage mit Preis. Plan: docs/2026-12-19-reiter-dienst-ausbau.md
+    const da = { q: '', filter: 'all', busy: null, msg: {} };
+
+    // Spiel-Adresse für genau eine Aktion (im Spiel geprüft 19.12.2026). Nie Coins.
+    function daAction(kind, buildingId, typeId) {
+        const id = Number(buildingId);
+        if (!(id > 0)) return null;
+        if (kind === 'wache') return { method: 'GET', url: `/buildings/${id}/active` };
+        const t = Number(typeId);
+        if (!(t >= 0)) return null;
+        if (kind === 'erw') return { method: 'POST', url: `/buildings/${id}/extension_ready/${t}/${id}` };
+        if (kind === 'bau') return { method: 'POST', url: `/buildings/${id}/extension/credits/${t}?redirect_building_id=${id}` };
+        return null;
+    }
+
+    // Führt genau eine Aktion aus und liest danach nur diese Wache neu. Doppelklick/zweite Aktion gesperrt, solange eine läuft.
+    async function daRun(kind, buildingId, typeId, doFetch = fetch) {
+        if (da.busy) return false;
+        const a = daAction(kind, buildingId, typeId);
+        if (!a || /coins/i.test(a.url)) return false;
+        const key = `${buildingId}:${kind}:${typeId ?? ''}`;
+        da.busy = key;
+        da.msg[buildingId] = { level: 'unk', text: '⏳ Spiel wird gefragt …' };
+        try {
+            const token = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
+            const opt = { method: a.method, credentials: 'same-origin', redirect: 'follow' };
+            if (a.method === 'POST') {
+                opt.headers = { 'Content-Type': 'application/x-www-form-urlencoded' };
+                opt.body = `_method=post&authenticity_token=${encodeURIComponent(token)}`;
+            }
+            const res = await doFetch(a.url, opt);
+            if (!res.ok) throw new Error(`Spiel antwortet ${res.status}`);
+            const fresh = await gameJson(`/api/buildings/${Number(buildingId)}`);
+            const i = (ov.buildings || []).findIndex((b) => b.id === Number(buildingId));
+            if (fresh && i >= 0) ov.buildings[i] = fresh;
+            da.msg[buildingId] = { level: 'ok', text: kind === 'bau' ? 'Bau gestartet – das Spiel zeigt die Bauzeit auf der Wachenseite.' : 'Umgestellt.' };
+            return true;
+        } catch (e) {
+            da.msg[buildingId] = { level: 'bad', text: `Hat nicht geklappt: ${e.message}` };
+            return false;
+        } finally {
+            da.busy = null;
+        }
+    }
+
+    function daRows() {
+        const q = da.q.trim().toLowerCase();
+        const out = [];
+        for (const b of ov.buildings || []) {
+            const catB = (ov.catalog.buildings || {})[b.building_type] || {};
+            const have = new Map((b.extensions || []).map((e) => [String(e.type_id), e]));
+            const missing = Object.entries(catB.extensions || {})
+                .filter(([id, e]) => e && !have.has(String(id)) && Number(e.credits) > 0)
+                .map(([id, e]) => ({ id: Number(id), caption: e.caption || extensionCaption(catB, id), credits: Number(e.credits) }));
+            const off = b.enabled === false || (b.extensions || []).some((e) => e.enabled === false);
+            if (da.filter === 'off' && !off) continue;
+            if (da.filter === 'bau' && !missing.length) continue;
+            if (q && !String(b.caption).toLowerCase().includes(q) && !String(catB.caption || '').toLowerCase().includes(q)) continue;
+            out.push({ b, catB, missing, typeCap: catB.caption || `Typ ${b.building_type}` });
+        }
+        return out.sort((x, y) => x.typeCap.localeCompare(y.typeCap, 'de') || String(x.b.caption).localeCompare(String(y.b.caption), 'de', { numeric: true }));
+    }
+
+    function renderDienstTab() {
+        const rows = daRows();
+        const dis = (k) => (da.busy ? ' disabled' : '') + (da.busy === k ? ' aria-busy="true"' : '');
+        let lastType = null;
+        const html = rows.map(({ b, catB, missing, typeCap }) => {
+            const head = typeCap !== lastType ? `<h3 class="lwp-tplgroup-head">${esc(typeCap)}</h3>` : '';
+            lastType = typeCap;
+            const on = b.enabled !== false;
+            const exts = (b.extensions || []).map((e) => {
+                const eon = e.enabled !== false;
+                const st = !e.available ? '⏳ im Bau' : eon ? '✅ einsatzbereit' : '🛑 nicht einsatzbereit';
+                const btn = e.available ? `<button class="btn btn-default btn-xs" data-lwp-da="erw" data-b="${b.id}" data-t="${e.type_id}"${dis(`${b.id}:erw:${e.type_id}`)}>${eon ? 'außer Dienst' : 'in Dienst'}</button>` : '';
+                return `<li>${esc(e.caption)} – ${st} ${btn}</li>`;
+            }).join('');
+            const bau = missing.map((m) => `<li>${esc(m.caption)} – 🔨 noch nicht gebaut, ${fmtCredits(m.credits)} Credits
+                <button class="btn btn-success btn-xs" data-lwp-da="bau" data-b="${b.id}" data-t="${m.id}" data-price="${m.credits}" data-cap="${esc(m.caption)}"${dis(`${b.id}:bau:${m.id}`)}>bauen</button></li>`).join('');
+            const msg = da.msg[b.id] ? statusLine(da.msg[b.id].level, esc(da.msg[b.id].text)) : '';
+            return `${head}<div class="lwp-group">
+                <div class="lwp-group-head"><span>${esc(b.caption)} <span class="lwp-sub">Stufe ${b.level ?? '–'}</span> – ${on ? '✅ im Dienst' : '🛑 außer Dienst (Status 6)'}</span>
+                    <button class="btn btn-default btn-xs" data-lwp-da="wache" data-b="${b.id}"${dis(`${b.id}:wache:`)}>${on ? 'Status 6' : 'in Dienst'}</button></div>
+                ${msg}
+                ${exts ? `<ul style="margin:4px 0 0 18px;padding:0">${exts}</ul>` : ''}
+                ${bau ? `<details style="margin:4px 0 0 4px"${da.filter === 'bau' ? ' open' : ''}><summary>🔨 ${missing.length} ${missing.length === 1 ? 'Erweiterung' : 'Erweiterungen'} noch baubar</summary><ul style="margin:4px 0 0 18px;padding:0">${bau}</ul></details>` : ''}
+                ${exts || bau ? '' : '<div class="lwp-sub">keine Erweiterungen möglich</div>'}
+            </div>`;
+        }).join('');
+        const f = (id, label) => `<label style="font-weight:normal;margin-right:12px"><input type="radio" name="lwp-daf" data-lwp-daf="${id}" ${da.filter === id ? 'checked' : ''}> ${label}</label>`;
+        return `<div class="lwp-scroll">
+            <div class="lwp-sub" style="margin-bottom:6px">Jeder Knopf löst genau eine Aktion im Spiel aus. Bauen kostet Credits und fragt vorher nach.</div>
+            <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+                <input type="text" class="form-control input-sm" style="max-width:260px" data-lwp-daq placeholder="Wache oder Typ suchen" aria-label="Wache suchen" value="${esc(da.q)}">
+                ${f('all', 'alle')}${f('off', 'nur mit etwas außer Dienst')}${f('bau', 'nur mit baubarer Erweiterung')}
+            </div>
+            ${html || '<p class="lwp-empty">Keine Wache passt zur Suche oder zum Filter.</p>'}
+        </div>`;
+    }
+
+    // Klick im Reiter → true, wenn behandelt. ask = Rückfrage (im Test austauschbar).
+    function daClick(t, ask = (s) => window.confirm(s)) {
+        const f = t.closest('[data-lwp-daf]');
+        if (f) { da.filter = f.dataset.lwpDaf; renderOverview(); return true; }
+        const btn = t.closest('[data-lwp-da]');
+        if (!btn) return false;
+        if (btn.disabled || da.busy) return true;
+        const kind = btn.dataset.lwpDa;
+        const b = (ov.buildings || []).find((x) => x.id === Number(btn.dataset.b));
+        if (!b) return true;
+        if (kind === 'bau' && !ask(`${btn.dataset.cap} an „${b.caption}“ für ${fmtCredits(btn.dataset.price)} Credits bauen?`)) return true;
+        daRun(kind, b.id, btn.dataset.t).then(() => renderOverview());
+        renderOverview();
+        return true;
     }
     // Abgleich zwischen Geräten (nur mit Schlüssel): Hauptseite im Hintergrund (und alle 10 Min. fürs Einsatz-Protokoll), Wachenseite kurz abwarten (max. 4 s),
     // damit der Plan-Editor nicht mit einem veralteten Plan startet
