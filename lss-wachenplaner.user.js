@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.44.0
+// @version      0.44.1
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -2160,6 +2160,20 @@
 .lwp-vtag{display:inline-block;padding:1px 6px;border:1px solid rgba(127,127,127,.35);border-radius:3px;background:rgba(127,127,127,.1);font-size:11.5px;line-height:17px;white-space:nowrap}
 .lwp-vtag b{font-weight:700}
 .lwp-vtag.is-more{background:none;border-style:dashed;opacity:.8}
+.lwp-da-bar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-bottom:10px}
+.lwp-da-bar input{width:240px;max-width:100%}
+.lwp-da-seg{display:inline-flex;gap:4px}
+.lwp-da-card.is-off{border-left:4px solid var(--lwp-red)}
+.lwp-da-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.lwp-da-pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11.5px;font-weight:600;line-height:18px;white-space:nowrap;background:rgba(127,127,127,.14)}
+.lwp-da-pill.is-ok{background:rgba(46,139,87,.15)}.lwp-da-pill.is-bad{background:rgba(200,40,40,.15)}.lwp-da-pill.is-wip{background:rgba(224,161,0,.18)}
+.lwp-da-sec{margin-top:2px;padding-top:6px;border-top:1px solid var(--lwp-line);font-size:11.5px;font-weight:700;opacity:.85}
+details.lwp-da-sec summary{cursor:pointer}
+.lwp-da-list{list-style:none;margin:4px 0 0;padding:0;font-weight:normal;opacity:1}
+.lwp-da-list li{display:flex;align-items:center;gap:6px;padding:3px 0;font-size:12.5px;border-bottom:1px dashed var(--lwp-line)}
+.lwp-da-list li:last-child{border-bottom:0}
+.lwp-da-name{flex:1;min-width:0;overflow-wrap:anywhere}
+.lwp-da-price{font-variant-numeric:tabular-nums;white-space:nowrap;opacity:.8}
 .lwp-tplcard-actions{display:flex;align-items:center;gap:2px;margin-top:auto;padding-top:6px;border-top:1px solid var(--lwp-line)}
 .lwp-tplcard-actions .lwp-danger{margin-left:auto}
 .lwp-danger{color:var(--lwp-red)!important}
@@ -8028,15 +8042,27 @@
         }
     }
 
+    // Noch nicht gebaute Erweiterungen. Gleichnamige (Abrollbehälter-/Anhänger-Stellplatz) kann man nur nacheinander bauen →
+    // je Name nur die nächste (kleinste Nummer) zeigen, mit Zahl der übrigen (v0.44.1).
+    function daNextBuildable(catB, have) {
+        const byName = new Map();
+        for (const [id, e] of Object.entries(catB.extensions || {})) {
+            if (!e || have.has(String(id)) || !(Number(e.credits) > 0)) continue;
+            const caption = e.caption || extensionCaption(catB, id);
+            const hit = byName.get(caption);
+            if (hit) { hit.more++; continue; }
+            byName.set(caption, { id: Number(id), caption, credits: Number(e.credits), more: 0 });
+        }
+        return [...byName.values()];
+    }
+
     function daRows() {
         const q = da.q.trim().toLowerCase();
         const out = [];
         for (const b of ov.buildings || []) {
             const catB = (ov.catalog.buildings || {})[b.building_type] || {};
             const have = new Map((b.extensions || []).map((e) => [String(e.type_id), e]));
-            const missing = Object.entries(catB.extensions || {})
-                .filter(([id, e]) => e && !have.has(String(id)) && Number(e.credits) > 0)
-                .map(([id, e]) => ({ id: Number(id), caption: e.caption || extensionCaption(catB, id), credits: Number(e.credits) }));
+            const missing = daNextBuildable(catB, have);
             const off = b.enabled === false || (b.extensions || []).some((e) => e.enabled === false);
             if (da.filter === 'off' && !off) continue;
             if (da.filter === 'bau' && !missing.length) continue;
@@ -8049,35 +8075,41 @@
     function renderDienstTab() {
         const rows = daRows();
         const dis = (k) => (da.busy ? ' disabled' : '') + (da.busy === k ? ' aria-busy="true"' : '');
-        let lastType = null;
-        const html = rows.map(({ b, catB, missing, typeCap }) => {
-            const head = typeCap !== lastType ? `<h3 class="lwp-tplgroup-head">${esc(typeCap)}</h3>` : '';
-            lastType = typeCap;
+        const pill = (lvl, txt) => `<span class="lwp-da-pill is-${lvl}">${txt}</span>`;
+        const groups = new Map();
+        for (const r of rows) (groups.get(r.typeCap) || groups.set(r.typeCap, []).get(r.typeCap)).push(r);
+        const card = ({ b, missing }) => {
             const on = b.enabled !== false;
+            const anyOff = !on || (b.extensions || []).some((e) => e.enabled === false);
             const exts = (b.extensions || []).map((e) => {
                 const eon = e.enabled !== false;
-                const st = !e.available ? '⏳ im Bau' : eon ? '✅ einsatzbereit' : '🛑 nicht einsatzbereit';
-                const btn = e.available ? `<button class="btn btn-default btn-xs" data-lwp-da="erw" data-b="${b.id}" data-t="${e.type_id}"${dis(`${b.id}:erw:${e.type_id}`)}>${eon ? 'außer Dienst' : 'in Dienst'}</button>` : '';
-                return `<li>${esc(e.caption)} – ${st} ${btn}</li>`;
+                const st = !e.available ? pill('wip', '⏳ im Bau') : eon ? pill('ok', '✅ bereit') : pill('bad', '🛑 aus');
+                const btn = e.available ? `<button class="btn btn-default btn-xs" data-lwp-da="erw" data-b="${b.id}" data-t="${e.type_id}"${dis(`${b.id}:erw:${e.type_id}`)}>${eon ? 'ausschalten' : 'einschalten'}</button>` : '';
+                return `<li><span class="lwp-da-name">${esc(e.caption)}</span>${st}${btn}</li>`;
             }).join('');
-            const bau = missing.map((m) => `<li>${esc(m.caption)} – 🔨 noch nicht gebaut, ${fmtCredits(m.credits)} Credits
+            const bau = missing.map((m) => `<li><span class="lwp-da-name">${esc(m.caption)}${m.more ? ` <span class="lwp-sub">(danach noch ${m.more})</span>` : ''}</span>
+                <span class="lwp-da-price">${fmtCredits(m.credits)} Cr.</span>
                 <button class="btn btn-success btn-xs" data-lwp-da="bau" data-b="${b.id}" data-t="${m.id}" data-price="${m.credits}" data-cap="${esc(m.caption)}"${dis(`${b.id}:bau:${m.id}`)}>bauen</button></li>`).join('');
             const msg = da.msg[b.id] ? statusLine(da.msg[b.id].level, esc(da.msg[b.id].text)) : '';
-            return `${head}<div class="lwp-group">
-                <div class="lwp-group-head"><span>${esc(b.caption)} <span class="lwp-sub">Stufe ${b.level ?? '–'}</span> – ${on ? '✅ im Dienst' : '🛑 außer Dienst (Status 6)'}</span>
-                    <button class="btn btn-default btn-xs" data-lwp-da="wache" data-b="${b.id}"${dis(`${b.id}:wache:`)}>${on ? 'Status 6' : 'in Dienst'}</button></div>
+            return `<article class="lwp-tplcard lwp-da-card${anyOff ? ' is-off' : ''}">
+                <div class="lwp-tplcard-head"><h4>${esc(b.caption)}</h4>${on ? pill('ok', '✅ im Dienst') : pill('bad', '🛑 Status 6')}</div>
+                <div class="lwp-da-row"><span class="lwp-sub">Stufe ${b.level ?? '–'}</span>
+                    <button class="btn btn-default btn-xs" data-lwp-da="wache" data-b="${b.id}"${dis(`${b.id}:wache:`)}>${on ? 'Wache auf Status 6' : 'Wache in Dienst'}</button></div>
                 ${msg}
-                ${exts ? `<ul style="margin:4px 0 0 18px;padding:0">${exts}</ul>` : ''}
-                ${bau ? `<details style="margin:4px 0 0 4px"${da.filter === 'bau' ? ' open' : ''}><summary>🔨 ${missing.length} ${missing.length === 1 ? 'Erweiterung' : 'Erweiterungen'} noch baubar</summary><ul style="margin:4px 0 0 18px;padding:0">${bau}</ul></details>` : ''}
-                ${exts || bau ? '' : '<div class="lwp-sub">keine Erweiterungen möglich</div>'}
-            </div>`;
-        }).join('');
-        const f = (id, label) => `<label style="font-weight:normal;margin-right:12px"><input type="radio" name="lwp-daf" data-lwp-daf="${id}" ${da.filter === id ? 'checked' : ''}> ${label}</label>`;
+                ${exts ? `<div class="lwp-da-sec">Erweiterungen</div><ul class="lwp-da-list">${exts}</ul>` : ''}
+                ${bau ? `<details class="lwp-da-sec"${da.filter === 'bau' ? ' open' : ''}><summary>🔨 Als Nächstes baubar (${missing.length})</summary><ul class="lwp-da-list">${bau}</ul></details>` : ''}
+            </article>`;
+        };
+        const html = [...groups].map(([cap, list]) => `<section class="lwp-tplgroup">
+            <h3 class="lwp-tplgroup-head">${esc(cap)}<span>${list.length} ${list.length === 1 ? 'Wache' : 'Wachen'}</span></h3>
+            <div class="lwp-tplgrid">${list.map(card).join('')}</div></section>`).join('');
+        const all = (ov.buildings || []).length;
+        const f = (id, label) => `<button class="btn btn-xs ${da.filter === id ? 'btn-danger' : 'btn-default'}" data-lwp-daf="${id}" aria-pressed="${da.filter === id}">${label}</button>`;
         return `<div class="lwp-scroll">
-            <div class="lwp-sub" style="margin-bottom:6px">Jeder Knopf löst genau eine Aktion im Spiel aus. Bauen kostet Credits und fragt vorher nach.</div>
-            <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
-                <input type="text" class="form-control input-sm" style="max-width:260px" data-lwp-daq placeholder="Wache oder Typ suchen" aria-label="Wache suchen" value="${esc(da.q)}">
-                ${f('all', 'alle')}${f('off', 'nur mit etwas außer Dienst')}${f('bau', 'nur mit baubarer Erweiterung')}
+            <div class="lwp-da-bar">
+                <input type="search" class="form-control input-sm" data-lwp-daq placeholder="🔎 Wache oder Typ suchen" aria-label="Wache suchen" value="${esc(da.q)}">
+                <div class="lwp-da-seg">${f('all', `Alle (${all})`)}${f('off', '🛑 Etwas außer Dienst')}${f('bau', '🔨 Baubar')}</div>
+                <span class="lwp-sub">Jeder Knopf = genau eine Aktion im Spiel. Bauen fragt vorher mit Preis nach.</span>
             </div>
             ${html || '<p class="lwp-empty">Keine Wache passt zur Suche oder zum Filter.</p>'}
         </div>`;
