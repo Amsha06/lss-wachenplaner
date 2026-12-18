@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.43.3
+// @version      0.43.4
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -344,6 +344,10 @@
         return out;
     }
 
+    // Inhalts-Teile einer Vorlage/eines Plans. Wer Vorlagen baut oder kopiert, nimmt ALLE Teile aus dieser Liste –
+    // sonst geht still etwas verloren (v0.43.4: Ausbildungen fehlten bei „Als Vorlage anlegen“).
+    const TPL_PARTS = ['extensions', 'vehicles', 'vehicleSpecs', 'trainings'];
+
     function loadStore() {
         const s = GM_getValue(STORE_KEY, null);
         if (s && s.version === 1 && s.buildings) {
@@ -351,7 +355,7 @@
             // Ältere oder importierte Vorlagen: fehlende Teile ergänzen, sonst stürzen Editor und Abgleich ab
             for (const t of Object.values(s.templates)) {
                 if (!t || typeof t !== 'object') continue;
-                for (const k of ['extensions', 'vehicles', 'vehicleSpecs', 'trainings']) {
+                for (const k of TPL_PARTS) {
                     if (!t[k] || typeof t[k] !== 'object') t[k] = {};
                 }
             }
@@ -3612,6 +3616,14 @@
         renderOverview();
     }
 
+    // Vorschlag → neue Vorlage. Kopiert jeden Teil aus TPL_PARTS (tief), damit nichts fehlt und spätere
+    // Änderungen an der Vorlage den Vorschlag nicht verändern.
+    function templateFromSuggestion(s, id, name) {
+        const tpl = { id, name, buildingType: s.buildingType, level: s.level };
+        for (const k of TPL_PARTS) tpl[k] = JSON.parse(JSON.stringify(s[k] || {}));
+        return tpl;
+    }
+
     function renderSuggestions() {
         if (!suggest.list) return '';
         const catB = (t) => ov.catalog.buildings[t] || {};
@@ -4118,10 +4130,7 @@
                 let name = s.name;
                 for (let k = 2; names.has(name); k++) name = `${s.name} (${k})`;
                 const id = newTemplateId();
-                ov.store.templates[id] = {
-                    id, name, buildingType: s.buildingType, level: s.level,
-                    extensions: s.extensions, vehicles: s.vehicles, vehicleSpecs: s.vehicleSpecs, trainings: {},
-                };
+                ov.store.templates[id] = templateFromSuggestion(s, id, name);
                 suggest.created.add(s.id);
                 saveOverviewStore();
                 renderOverview();
