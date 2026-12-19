@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.45.0
+// @version      0.45.1
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -1138,6 +1138,8 @@
     // (z. B. THW-Fachgruppen) werden nicht nachgebildet → Richtwert.
     // ---------------------------------------------------------------
     const isAbExt = (ext) => !!ext && /Abrollbehälter/i.test(ext.caption || '');
+    // Eigene Platzart, die mit der Stufe wächst (Polizeihubschrauberstation: Außenlastbehälter, 1 + 1 je Stufe)
+    const isPerLevelExt = (ext) => !!ext && Number(ext.givesParkingLotsPerLevel) > 0;
 
     function parkingCapacity(plan, building, catalog) {
         const catB = catalog.buildings[building.building_type];
@@ -1145,20 +1147,28 @@
         const istLevel = Number(building.level) || 0;
         const level = isSet(plan.level) ? Math.max(Number(plan.level), istLevel) : istLevel;
         const extIds = new Set([...(building.extensions || []).map((e) => String(e.type_id)), ...Object.keys(plan.extensions || {})]);
+        // Welche Fahrzeugtypen auf Abrollbehälter-Stellplätze gehören (aus allen AB-Erweiterungen des Typs)
+        const abTypes = new Set();
+        for (const ext of catB.extensions || []) {
+            if (isAbExt(ext) || isPerLevelExt(ext)) (ext.parkingLotReservations || []).flat().forEach((t) => abTypes.add(String(t)));
+        }
+        const perLevel = (catB.extensions || []).find(isPerLevelExt);
+        const abLabel = (catB.extensions || []).some(isAbExt) || !perLevel ? 'Abrollbehälter' : perLevel.caption;
         let general = (Number(catB.startParkingLots) || 0) + level;
         let ab = 0;
         for (const id of extIds) {
             const ext = (catB.extensions || [])[id];
             if (!ext) continue;
-            if (isAbExt(ext)) ab += Number(ext.givesParkingLots) || 0;
-            else general += Number(ext.givesParkingLots) || 0;
+            const lots = Number(ext.givesParkingLots) || 0;
+            if (isAbExt(ext)) { ab += lots; continue; }
+            if (isPerLevelExt(ext)) { ab += lots + level * Number(ext.givesParkingLotsPerLevel); continue; }
+            // Platz nur für Abrollbehälter (z. B. NEA 200: 1× NEA200 + 1× AB-NEA200) zählt das Spiel als AB-Platz
+            const res = ext.parkingLotReservations || [];
+            const abOnly = res.length === lots ? res.filter((r) => r.length && r.every((t) => abTypes.has(String(t)))).length : 0;
+            ab += abOnly;
+            general += lots - abOnly;
         }
-        // Welche Fahrzeugtypen auf Abrollbehälter-Stellplätze gehören (aus allen AB-Erweiterungen des Typs)
-        const abTypes = new Set();
-        for (const ext of catB.extensions || []) {
-            if (isAbExt(ext)) (ext.parkingLotReservations || []).flat().forEach((t) => abTypes.add(String(t)));
-        }
-        return { general, ab, abTypes };
+        return { general, ab, abTypes, abLabel };
     }
 
     // Freie Stellplätze JETZT (Ist-Stufe, gebaute Erweiterungen, vorhandene Fahrzeuge) – v0.43
@@ -1170,7 +1180,7 @@
         let gen = 0;
         let ab = 0;
         for (const v of vehicles || []) { if (cap.abTypes.has(String(v.vehicle_type))) ab++; else gen++; }
-        return { free: cap.general - gen, total: cap.general, abFree: cap.ab - ab, abTotal: cap.ab };
+        return { free: cap.general - gen, total: cap.general, abFree: cap.ab - ab, abTotal: cap.ab, abLabel: cap.abLabel };
     }
 
     function compareParking(plan, building, catalog) {
@@ -1184,7 +1194,7 @@
             if (cap.abTypes.has(t)) ab += Number(n); else gen += Number(n);
         }
         const rows = [{ group: 'Stellplätze', label: 'Fahrzeuge', done: gen <= cap.general, status: `${gen} geplant / ${cap.general} Plätze`, parking: true }];
-        if (ab || cap.ab) rows.push({ group: 'Stellplätze', label: 'Abrollbehälter', done: ab <= cap.ab, status: `${ab} geplant / ${cap.ab} Plätze`, parking: true });
+        if (ab || cap.ab) rows.push({ group: 'Stellplätze', label: cap.abLabel, done: ab <= cap.ab, status: `${ab} geplant / ${cap.ab} Plätze`, parking: true });
         return rows;
     }
 
@@ -2823,7 +2833,7 @@ details.lwp-da-sec summary{cursor:pointer}
             const warn = e.warns.length ? ` <span class="lwp-chip lwp-wip lwp-nomark" title="${esc(e.warns.map(warnText).join('\n'))}">${SYM.warn} ${e.warns.length}</span>` : '';
             const pk = freeParking(e.b, ov.vehByBuilding[e.b.id] || [], ov.catalog);
             // negativ = Rechnung passt für diesen Gebäudetyp nicht (im Spiel gesehen: SEG, Polizeihubschrauber) → lieber nichts zeigen
-            const park = !pk || pk.free < 0 ? '' : `<div class="lwp-sub" style="margin-top:3px" title="Stellplätze: ${pk.total - pk.free} von ${pk.total} belegt${pk.abTotal ? `, Abrollbehälter ${pk.abTotal - pk.abFree} von ${pk.abTotal}` : ''}">🅿️ ${pk.free > 0 ? `${pk.free} frei` : 'voll'}${pk.abTotal ? ` · AB ${pk.abFree > 0 ? `${pk.abFree} frei` : 'voll'}` : ''}</div>`;
+            const park = !pk || pk.free < 0 ? '' : `<div class="lwp-sub" style="margin-top:3px" title="Stellplätze: ${pk.total - pk.free} von ${pk.total} belegt${pk.abTotal ? `, ${pk.abLabel} ${pk.abTotal - pk.abFree} von ${pk.abTotal}` : ''}">🅿️ ${pk.free > 0 ? `${pk.free} frei` : 'voll'}${pk.abTotal ? ` · ${pk.abLabel === 'Abrollbehälter' ? 'AB' : esc(pk.abLabel)} ${pk.abFree > 0 ? `${pk.abFree} frei` : 'voll'}` : ''}</div>`;
             const details = [
                 ...e.warns.map((w) => `<div class="lwp-kv-warn">${w.ready ? SYM.ok : SYM.warn} ${esc(warnText(w))}</div>`),
                 ...groupedOpen(e.open),
