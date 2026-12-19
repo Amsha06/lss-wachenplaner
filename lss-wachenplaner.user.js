@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.44.1
+// @version      0.44.2
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -133,7 +133,9 @@
     }
 
     async function gameJson(url) {
-        const r = await fetch(url, { credentials: 'same-origin' });
+        // no-store: Das Spiel erlaubt dem Browser 60 s Zwischenspeichern (Cache-Control max-age=60, geprüft 19.12.2026) –
+        // sonst zeigte z. B. „Dienst & Ausbau“ nach einem Klick den alten Stand. Eigener Zwischenspeicher: gameList.
+        const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
         if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
         return r.json();
     }
@@ -2172,6 +2174,7 @@ details.lwp-da-sec summary{cursor:pointer}
 .lwp-da-list{list-style:none;margin:4px 0 0;padding:0;font-weight:normal;opacity:1}
 .lwp-da-list li{display:flex;align-items:center;gap:6px;padding:3px 0;font-size:12.5px;border-bottom:1px dashed var(--lwp-line)}
 .lwp-da-list li:last-child{border-bottom:0}
+.lwp-da-level{padding:5px 8px;border-radius:5px;background:rgba(46,139,87,.08)}
 .lwp-da-name{flex:1;min-width:0;overflow-wrap:anywhere}
 .lwp-da-price{font-variant-numeric:tabular-nums;white-space:nowrap;opacity:.8}
 .lwp-tplcard-actions{display:flex;align-items:center;gap:2px;margin-top:auto;padding-top:6px;border-top:1px solid var(--lwp-line)}
@@ -8005,6 +8008,8 @@ details.lwp-da-sec summary{cursor:pointer}
         const id = Number(buildingId);
         if (!(id > 0)) return null;
         if (kind === 'wache') return { method: 'GET', url: `/buildings/${id}/active` };
+        // Nächste Stufe: Link „Ausbauen (… Credits)“ auf /expand, level = jetzige Stufe (im Spiel geprüft 19.12.2026)
+        if (kind === 'stufe') { const l = Number(typeId); return l >= 0 ? { method: 'GET', url: `/buildings/${id}/expand_do/credits?level=${l}` } : null; }
         const t = Number(typeId);
         if (!(t >= 0)) return null;
         if (kind === 'erw') return { method: 'POST', url: `/buildings/${id}/extension_ready/${t}/${id}` };
@@ -8032,7 +8037,7 @@ details.lwp-da-sec summary{cursor:pointer}
             const fresh = await gameJson(`/api/buildings/${Number(buildingId)}`);
             const i = (ov.buildings || []).findIndex((b) => b.id === Number(buildingId));
             if (fresh && i >= 0) ov.buildings[i] = fresh;
-            da.msg[buildingId] = { level: 'ok', text: kind === 'bau' ? 'Bau gestartet – das Spiel zeigt die Bauzeit auf der Wachenseite.' : 'Umgestellt.' };
+            da.msg[buildingId] = { level: 'ok', text: kind === 'bau' ? 'Bau gestartet – das Spiel zeigt die Bauzeit auf der Wachenseite.' : kind === 'stufe' ? 'Ausbau gestartet.' : 'Umgestellt.' };
             return true;
         } catch (e) {
             da.msg[buildingId] = { level: 'bad', text: `Hat nicht geklappt: ${e.message}` };
@@ -8044,10 +8049,11 @@ details.lwp-da-sec summary{cursor:pointer}
 
     // Noch nicht gebaute Erweiterungen. Gleichnamige (Abrollbehälter-/Anhänger-Stellplatz) kann man nur nacheinander bauen →
     // je Name nur die nächste (kleinste Nummer) zeigen, mit Zahl der übrigen (v0.44.1).
-    function daNextBuildable(catB, have) {
+    // planned = Erweiterungen laut Plan/Vorlage der Wache ({id: true}); nur die werden angeboten (v0.44.2).
+    function daNextBuildable(catB, have, planned = {}) {
         const byName = new Map();
         for (const [id, e] of Object.entries(catB.extensions || {})) {
-            if (!e || have.has(String(id)) || !(Number(e.credits) > 0)) continue;
+            if (!e || have.has(String(id)) || !(Number(e.credits) > 0) || !planned[id]) continue;
             const caption = e.caption || extensionCaption(catB, id);
             const hit = byName.get(caption);
             if (hit) { hit.more++; continue; }
@@ -8062,12 +8068,18 @@ details.lwp-da-sec summary{cursor:pointer}
         for (const b of ov.buildings || []) {
             const catB = (ov.catalog.buildings || {})[b.building_type] || {};
             const have = new Map((b.extensions || []).map((e) => [String(e.type_id), e]));
-            const missing = daNextBuildable(catB, have);
+            const eff = effectivePlan(getPlan(ov.store, b.id), ov.store);
+            const hasPlan = !!(eff.template || Object.keys(eff.extensions || {}).length || isSet(eff.level));
+            const missing = daNextBuildable(catB, have, eff.extensions || {});
+            const lvl = Number(b.level) || 0;
+            const planLevel = isSet(eff.level) ? Math.min(Number(eff.level), Number(catB.maxLevel) || 0) : null;
+            const prices = (catB.levelPrices && catB.levelPrices.credits) || [];
+            const nextLevel = planLevel !== null && lvl < planLevel ? { level: lvl, target: lvl + 1, plan: planLevel, credits: Number(prices[lvl]) || 0 } : null;
             const off = b.enabled === false || (b.extensions || []).some((e) => e.enabled === false);
             if (da.filter === 'off' && !off) continue;
-            if (da.filter === 'bau' && !missing.length) continue;
+            if (da.filter === 'bau' && !missing.length && !nextLevel) continue;
             if (q && !String(b.caption).toLowerCase().includes(q) && !String(catB.caption || '').toLowerCase().includes(q)) continue;
-            out.push({ b, catB, missing, typeCap: catB.caption || `Typ ${b.building_type}` });
+            out.push({ b, catB, missing, nextLevel, hasPlan, typeCap: catB.caption || `Typ ${b.building_type}` });
         }
         return out.sort((x, y) => x.typeCap.localeCompare(y.typeCap, 'de') || String(x.b.caption).localeCompare(String(y.b.caption), 'de', { numeric: true }));
     }
@@ -8078,7 +8090,7 @@ details.lwp-da-sec summary{cursor:pointer}
         const pill = (lvl, txt) => `<span class="lwp-da-pill is-${lvl}">${txt}</span>`;
         const groups = new Map();
         for (const r of rows) (groups.get(r.typeCap) || groups.set(r.typeCap, []).get(r.typeCap)).push(r);
-        const card = ({ b, missing }) => {
+        const card = ({ b, missing, nextLevel, hasPlan }) => {
             const on = b.enabled !== false;
             const anyOff = !on || (b.extensions || []).some((e) => e.enabled === false);
             const exts = (b.extensions || []).map((e) => {
@@ -8095,8 +8107,12 @@ details.lwp-da-sec summary{cursor:pointer}
                 <div class="lwp-tplcard-head"><h4>${esc(b.caption)}</h4>${on ? pill('ok', '✅ im Dienst') : pill('bad', '🛑 Status 6')}</div>
                 <div class="lwp-da-row"><span class="lwp-sub">Stufe ${b.level ?? '–'}</span>
                     <button class="btn btn-default btn-xs" data-lwp-da="wache" data-b="${b.id}"${dis(`${b.id}:wache:`)}>${on ? 'Wache auf Status 6' : 'Wache in Dienst'}</button></div>
+                ${nextLevel ? `<div class="lwp-da-row lwp-da-level"><span>⬆️ Stufe ${nextLevel.target} <span class="lwp-sub">(Plan: ${nextLevel.plan})</span></span>
+                    <span class="lwp-da-price">${fmtCredits(nextLevel.credits)} Cr.</span>
+                    <button class="btn btn-success btn-xs" data-lwp-da="stufe" data-b="${b.id}" data-t="${nextLevel.level}" data-price="${nextLevel.credits}" data-cap="Ausbau auf Stufe ${nextLevel.target}"${dis(`${b.id}:stufe:${nextLevel.level}`)}>ausbauen</button></div>` : ''}
                 ${msg}
                 ${exts ? `<div class="lwp-da-sec">Erweiterungen</div><ul class="lwp-da-list">${exts}</ul>` : ''}
+                ${hasPlan ? '' : '<div class="lwp-sub">❔ Kein Plan – Ausbau und Erweiterungen werden erst nach einer Vorlage oder einem Plan angeboten.</div>'}
                 ${bau ? `<details class="lwp-da-sec"${da.filter === 'bau' ? ' open' : ''}><summary>🔨 Als Nächstes baubar (${missing.length})</summary><ul class="lwp-da-list">${bau}</ul></details>` : ''}
             </article>`;
         };
@@ -8109,7 +8125,7 @@ details.lwp-da-sec summary{cursor:pointer}
             <div class="lwp-da-bar">
                 <input type="search" class="form-control input-sm" data-lwp-daq placeholder="🔎 Wache oder Typ suchen" aria-label="Wache suchen" value="${esc(da.q)}">
                 <div class="lwp-da-seg">${f('all', `Alle (${all})`)}${f('off', '🛑 Etwas außer Dienst')}${f('bau', '🔨 Baubar')}</div>
-                <span class="lwp-sub">Jeder Knopf = genau eine Aktion im Spiel. Bauen fragt vorher mit Preis nach.</span>
+                <span class="lwp-sub">Jeder Knopf = genau eine Aktion im Spiel. Angeboten wird nur, was im Plan bzw. in der Vorlage der Wache steht. Bauen und Ausbauen fragen vorher mit Preis nach.</span>
             </div>
             ${html || '<p class="lwp-empty">Keine Wache passt zur Suche oder zum Filter.</p>'}
         </div>`;
@@ -8125,7 +8141,7 @@ details.lwp-da-sec summary{cursor:pointer}
         const kind = btn.dataset.lwpDa;
         const b = (ov.buildings || []).find((x) => x.id === Number(btn.dataset.b));
         if (!b) return true;
-        if (kind === 'bau' && !ask(`${btn.dataset.cap} an „${b.caption}“ für ${fmtCredits(btn.dataset.price)} Credits bauen?`)) return true;
+        if ((kind === 'bau' || kind === 'stufe') && !ask(`${btn.dataset.cap} an „${b.caption}“ für ${fmtCredits(btn.dataset.price)} Credits ${kind === 'bau' ? 'bauen' : 'starten'}?`)) return true;
         daRun(kind, b.id, btn.dataset.t).then(() => renderOverview());
         renderOverview();
         return true;
