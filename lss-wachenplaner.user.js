@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.45.1
+// @version      0.46.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -7370,6 +7370,18 @@ details.lwp-da-sec summary{cursor:pointer}
         return null;
     }
 
+    // Mehr Einsätze gleichzeitig: im Spiel +1 je Feuerwache (geprüft 20.12.2026: 32 Feuerwachen → mission_count_max 33).
+    // Neue Einsatzarten ändern nur die Auswahl, nicht die Anzahl. Preis laut Katalog: ab der 24. Feuerwache
+    // 100.000 + 200.000 × log2(vorhandene Feuerwachen − 22), davor der normale Preis.
+    function fireStationCost(have, basePrice) {
+        return have >= 23 ? 100000 + 200000 * Math.log2(have - 22) : basePrice;
+    }
+    // Ø Credits der Einsätze, die du wirklich bekommst (aus dem Protokoll), sonst null
+    function logAvgCredits(log, missions) {
+        const cr = (log || []).map((e) => (missions[e.k] || missions[String(e.k).split('/')[0]] || {}).cr).filter((x) => x > 0);
+        return cr.length ? cr.reduce((s, x) => s + x, 0) / cr.length : null;
+    }
+
     // --- Auswertung Einsatz-Protokoll -----------------------------------------------------------------
     const SLOW_KM = 8; // nächstes freies Fahrzeug weiter weg als das → „dauert lange“
     // Was fehlt oft? { r: { missions, short, slow, km: [..] } } – short: weniger freie Fahrzeuge in der Liste als verlangt
@@ -7556,15 +7568,20 @@ details.lwp-da-sec summary{cursor:pointer}
         return Object.values(out);
     }
     function buildRecommendations(log, ctx) {
-        const { rank, aaos = [], typeClasses = {}, buildings = [], reqName = (r) => r, label = (k) => k } = ctx;
+        const { rank, aaos = [], typeClasses = {}, buildings = [], reqName = (r) => r, label = (k) => k, slots = null } = ctx;
         const recs = [];
         const sure = (n) => n >= REC_SURE;
+        const fmtCr = (n) => Math.round(n).toLocaleString('de-DE');
+        // Mehr Einsätze gleichzeitig: nur mit echtem Spielwert (mission_count_max)
+        if (slots && slots.max > 0) recs.push({ kind: 'kauf', n: 1, sure: true,
+            text: `+1 Feuerwache = +1 Einsatz gleichzeitig (jetzt ${slots.max}).`,
+            why: `Du hast ${slots.fire} Feuerwachen; jede weitere erlaubt einen Einsatz mehr auf einmal.${slots.cost ? ` Nächste kostet ca. ${fmtCr(slots.cost)} Credits (plus Ausbau und Fahrzeuge).` : ''}${slots.avg ? ` Ein Einsatz bringt dir im Schnitt ${fmtCr(slots.avg)} Credits.` : ''}` });
         // Kauf: braucht kein Protokoll
         // je gekaufter Wache/Erweiterung die meisten neuen Einsatzarten (bei Gleichstand mehr Ø Credits)
         const top = rank && rank.rows && rank.rows.slice().sort((a, b) => (b.n / b.add - a.n / a.add) || (b.credits - a.credits))[0];
         if (top) recs.push({ kind: 'kauf', n: top.n, sure: true,
             text: `+${top.add} ${label(top.key)} schaltet ${top.n} neue Einsatzarten frei (Ø ${Math.round(top.credits).toLocaleString('de-DE')} Credits).`,
-            why: `Meiste neue Einsatzarten je Kauf; z. B. ${top.sample.slice(0, 3).join(', ')}.` });
+            why: `Meiste neue Einsatzarten je Kauf; z. B. ${top.sample.slice(0, 3).join(', ')}. Bringt mehr Auswahl, aber nicht mehr Einsätze gleichzeitig.` });
         if (log.length < REC_LOG) return recs;
         // Fahrzeuge: oft zu wenig frei
         const sh = logShortages(log);
@@ -7621,7 +7638,10 @@ details.lwp-da-sec summary{cursor:pointer}
             const seen = missionSeenStore();
             const doubts = prereqDoubts(missions, seen.c, counts);
             const rank = unlockRanking(missions, counts, new Set(Object.keys(doubts)));
-            ov.ew = { ts: Date.now(), missions, aaos, counts, doubts, rank, seenSince: seen.since };
+            // Höchstzahl gleichzeitiger Einsätze steht auf der Hauptseite als globale Variable
+            const win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : null;
+            const maxMissions = win && Number(win.mission_count_max) > 0 ? Number(win.mission_count_max) : null;
+            ov.ew = { ts: Date.now(), missions, aaos, counts, doubts, rank, seenSince: seen.since, maxMissions };
         } catch (e) {
             console.error('[Wachenplaner]', e);
             ov.ew = { error: e.message };
@@ -7710,7 +7730,9 @@ details.lwp-da-sec summary{cursor:pointer}
         const s5 = section('ew-aao', '🚨 Welche AAO schickt mehr als nötig?', `${few ? fewTxt : ''}
             ${ao ? `<ul>${ao}</ul><div class="lwp-sub">Grundlage: der AAO-Vorschlag des Planers im Einsatzfenster. „Nicht gebraucht“ = der Einsatz wäre auch ohne dieses Fahrzeug gedeckt gewesen. Einsätze ohne passende AAO zeigt der Reiter AAO.</div>` : (few ? '' : statusLine('ok', 'Die vorgeschlagenen AAO passen genau.'))}`, false);
         // 0) Empfehlungen
-        const recs = buildRecommendations(log, { rank: w.rank, aaos: w.aaos, typeClasses: tc, buildings: ov.buildings, reqName, label: lbl });
+        const fire = w.counts.fire_stations || 0;
+        const slots = w.maxMissions ? { max: w.maxMissions, fire, cost: fireStationCost(fire, (ov.catalog.buildings[0] || {}).credits || 0), avg: logAvgCredits(log, w.missions) } : null;
+        const recs = buildRecommendations(log, { rank: w.rank, aaos: w.aaos, typeClasses: tc, buildings: ov.buildings, reqName, label: lbl, slots });
         const kindIcon = { kauf: '🛒', fahrzeug: '🚒', standort: '🗺️', aao: '🚨' };
         const recRows = recs.slice(0, 15).map((r) => `<li>${kindIcon[r.kind] || '💡'} <b>${esc(r.text)}</b> ${r.kind === 'kauf' ? '' : r.sure ? `<span title="genug Fälle">✅ sicher (${r.n})</span>` : `<span title="noch wenige Fälle">❔ Hinweis (${r.n})</span>`}
             <div class="lwp-sub">${esc(r.why)}</div></li>`).join('');
@@ -8187,10 +8209,147 @@ details.lwp-da-sec summary{cursor:pointer}
         renderOverview();
         return true;
     }
+    // ---------------------------------------------------------------
+    // Bauabstand (v0.46): Beim Bauen eines Gebäudes (Formular auf der Hauptseite) Abstand zum nächsten eigenen
+    // Gebäude desselben Typs zeigen und Kreise mit deinem Ø-Abstand auf die Karte zeichnen.
+    // Maßstab = Durchschnitt der Abstände deiner Gebäude dieses Typs zum jeweils nächsten Nachbarn.
+    // Nur lesen und zeichnen – baut nichts.
+    // ---------------------------------------------------------------
+    const SPACING_NEAR = 0.7; // unter 70 % vom Ø → zu nah
+    const SPACING_FAR = 1.3;  // über 130 % vom Ø → zu weit
+    // Wunschabstand je Gebäudetyp in km (vom Spieler festgelegt 20.12.2026: FW 4, RW/Polizei 5, THW 10, SEG 9;
+    // übrige aus seinen echten Abständen abgerundet). Nicht gelistete Typen: Ø der eigenen Gebäude, abgerundet.
+    const SPACING_KM = { 0: 4, 18: 4, 2: 5, 20: 5, 6: 5, 19: 5, 9: 10, 12: 9, 11: 10, 4: 5, 5: 14, 13: 14, 28: 14, 25: 2, 26: 9, 29: 10, 15: 5, 21: 10, 24: 10, 17: 10 };
+    // Standort nach Gelände (Berge, Wasser): weiter weg ist gewollt → nur „zu nah“ warnen, nie „zu weit“
+    const SPACING_TERRAIN = [15, 25];
+    // Schulen, Leitstelle, Bereitstellungsraum, Komplexe, Verbandszellen: Abstand egal
+    const SPACING_NONE = [1, 3, 7, 8, 10, 14, 16, 22, 23, 27];
+    // → { km, fixed } oder null (Abstand egal / noch kein Vergleich)
+    function spacingFor(type, spacing) {
+        if (SPACING_NONE.includes(Number(type))) return null;
+        if (SPACING_KM[type]) return { km: SPACING_KM[type], fixed: true, terrain: SPACING_TERRAIN.includes(Number(type)) };
+        const avg = (spacing[type] || {}).avg;
+        return avg ? { km: Math.max(1, Math.floor(avg)), fixed: false } : null;
+    }
+
+    function distKm(a, b) {
+        const t = Math.PI / 180;
+        const dLa = (b.latitude - a.latitude) * t;
+        const dLo = (b.longitude - a.longitude) * t;
+        const x = Math.sin(dLa / 2) ** 2 + Math.cos(a.latitude * t) * Math.cos(b.latitude * t) * Math.sin(dLo / 2) ** 2;
+        return 2 * 6371 * Math.asin(Math.sqrt(x));
+    }
+
+    // Ø Abstand zum nächsten Nachbarn je Gebäudetyp: { typ: { avg, n } } (avg = null bei weniger als 2 Gebäuden)
+    function typeSpacing(buildings) {
+        const by = {};
+        for (const b of buildings || []) {
+            if (!Number.isFinite(Number(b.latitude)) || !Number.isFinite(Number(b.longitude))) continue;
+            (by[b.building_type] = by[b.building_type] || []).push(b);
+        }
+        const out = {};
+        for (const [t, list] of Object.entries(by)) {
+            if (list.length < 2) { out[t] = { avg: null, n: list.length }; continue; }
+            const nn = list.map((a) => Math.min(...list.filter((b) => b !== a).map((b) => distKm(a, b))));
+            out[t] = { avg: nn.reduce((s, x) => s + x, 0) / nn.length, n: list.length };
+        }
+        return out;
+    }
+
+    // Nächstes eigenes Gebäude dieses Typs zu einem Punkt: { b, d } oder null
+    function nearestOfType(point, buildings, type) {
+        let best = null;
+        for (const b of buildings || []) {
+            if (String(b.building_type) !== String(type)) continue;
+            const d = distKm(point, b);
+            if (!best || d < best.d) best = { b, d };
+        }
+        return best;
+    }
+
+    // Einordnung: { lvl: 'ok'|'warn'|'unk', text }
+    function spacingVerdict(d, avg, terrain = false) {
+        if (!avg) return { lvl: 'unk', text: 'noch kein Vergleich (weniger als 2 Gebäude dieses Typs)' };
+        if (d < avg * SPACING_NEAR) return { lvl: 'warn', text: 'zu nah' };
+        if (!terrain && d > avg * SPACING_FAR) return { lvl: 'warn', text: 'zu weit' };
+        return { lvl: 'ok', text: 'passt' };
+    }
+
+    function spacingBoxHtml(point, buildings, type, typeName, spacing) {
+        if (SPACING_NONE.includes(Number(type))) return statusLine('unk', `📏 Bei ${esc(typeName)} spielt der Abstand keine Rolle.`);
+        const want = spacingFor(type, spacing);
+        const near = nearestOfType(point, buildings, type);
+        const km = (x) => x.toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+        if (!near) return statusLine('unk', `📏 Dein erstes Gebäude vom Typ ${esc(typeName)} – kein Abstand zu vergleichen.`);
+        const v = spacingVerdict(near.d, want && want.km, want && want.terrain);
+        const range = !want ? '' : want.terrain ? ` · mindestens ${km(want.km * SPACING_NEAR)} km, weiter ist ok (Standort nach Gelände)`
+            : ` · ${want.fixed ? 'Wunsch' : 'dein Ø'} ${km(want.km)} km, gut ${km(want.km * SPACING_NEAR)}–${km(want.km * SPACING_FAR)} km`;
+        return statusLine(v.lvl, `📏 Nächstes Gebäude ${esc(typeName)}: <b>${esc(near.b.caption)}</b>, ${km(near.d)} km – ${esc(v.text)}${range}`);
+    }
+
+    const bauab = { list: null, ts: 0, type: null, circles: [] };
+    function spacingClearCircles() {
+        for (const c of bauab.circles) { try { c.remove(); } catch (e) { /* Karte weg */ } }
+        bauab.circles = [];
+    }
+    function spacingDrawCircles(buildings, type, avg, win) {
+        spacingClearCircles();
+        if (!avg || !win || !win.L || !win.map || typeof win.L.circle !== 'function') return;
+        for (const b of buildings) {
+            if (String(b.building_type) !== String(type)) continue;
+            bauab.circles.push(win.L.circle([b.latitude, b.longitude], { radius: avg * 1000, color: '#1565c0', weight: 1, opacity: 0.7, fillOpacity: 0.04, interactive: false }).addTo(win.map));
+        }
+    }
+
+    async function spacingTick(doc = document, win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window) {
+        const sel = doc.getElementById('building_building_type');
+        const la = doc.getElementById('building_latitude');
+        const lo = doc.getElementById('building_longitude');
+        if (!sel || !la || !lo) {
+            if (bauab.type !== null) { spacingClearCircles(); bauab.type = null; }
+            return;
+        }
+        if (!bauab.list || Date.now() - bauab.ts > 60000) {
+            bauab.ts = Date.now();
+            bauab.list = await gameJson('/api/buildings').catch(() => bauab.list || []);
+        }
+        const type = sel.value;
+        // Marker direkt lesen (aktuell auch während des Ziehens), sonst die versteckten Felder des Formulars
+        const mk = win && win.building_new_marker && typeof win.building_new_marker.getLatLng === 'function' ? win.building_new_marker.getLatLng() : null;
+        const point = mk ? { latitude: Number(mk.lat), longitude: Number(mk.lng) } : { latitude: Number(la.value), longitude: Number(lo.value) };
+        let box = doc.getElementById('lwp-bauabstand');
+        if (!box) {
+            box = doc.createElement('div');
+            box.id = 'lwp-bauabstand';
+            box.style.margin = '6px 0';
+            (sel.closest('.form-group') || sel.closest('.input-group') || sel).insertAdjacentElement('afterend', box);
+        }
+        const spacing = typeSpacing(bauab.list);
+        if (type === '' || !Number.isFinite(point.latitude) || !point.latitude) {
+            box.innerHTML = statusLine('unk', '📏 Gebäudetyp wählen und Marker setzen – dann zeigt der Planer den Abstand zu deinen Gebäuden.');
+        } else {
+            const name = (sel.options[sel.selectedIndex] || {}).textContent || `Typ ${type}`;
+            box.innerHTML = spacingBoxHtml(point, bauab.list, type, name.trim(), spacing);
+        }
+        if (type !== bauab.type) {
+            bauab.type = type;
+            const want = spacingFor(type, spacing);
+            spacingDrawCircles(bauab.list, type, want && want.km, win);
+        }
+    }
+
+    function initBuildSpacing() {
+        let busy = false;
+        setInterval(() => {
+            if (busy) return;
+            busy = true;
+            spacingTick().catch((e) => console.error('[Wachenplaner] Bauabstand', e)).finally(() => { busy = false; });
+        }, 500);
+    }
     // Abgleich zwischen Geräten (nur mit Schlüssel): Hauptseite im Hintergrund (und alle 10 Min. fürs Einsatz-Protokoll), Wachenseite kurz abwarten (max. 4 s),
     // damit der Plan-Editor nicht mit einem veralteten Plan startet
     const syncFirst = (fn) => Promise.race([syncNow().catch(() => null), new Promise((r) => setTimeout(r, 4000))]).then(fn, fn);
-    if (IS_MAIN) { addMenuEntry(); initStartNotice(); initMissionSeen(); syncNow().catch(() => null); setInterval(() => syncNow().catch(() => null), 10 * 60 * 1000); }
+    if (IS_MAIN) { addMenuEntry(); initStartNotice(); initMissionSeen(); initBuildSpacing(); syncNow().catch(() => null); setInterval(() => syncNow().catch(() => null), 10 * 60 * 1000); }
     else if (LEVEL_HASH) initLevel();
     else if (BUY_HASH) initBuy();
     else if (assignMatch) initAssign();
