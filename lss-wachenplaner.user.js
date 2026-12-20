@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.46.0
+// @version      0.46.1
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -1083,7 +1083,7 @@
         if (isSet(plan.level) && Number(plan.level) > istLevel) {
             let c = 0;
             for (let i = istLevel; i < Number(plan.level); i++) c += Number(prices[i]) || 0;
-            steps.push({ kind: 'level', label: `Ausbau auf Stufe ${plan.level}`, cost: c, href: `/buildings/${building.id}/expand#lwp-level=${Number(plan.level)}` });
+            steps.push({ kind: 'level', label: `Ausbau auf Stufe ${plan.level}`, cost: c, toLevel: Number(plan.level), href: `/buildings/${building.id}/expand#lwp-level=${Number(plan.level)}` });
         }
 
         for (const id of Object.keys(plan.extensions || {})) {
@@ -1103,7 +1103,7 @@
             // Neue Fahrzeuge kommen mit Standardwerten – weicht der Plan ab, müssen sie danach umgerüstet werden
             const spec = (plan.vehicleSpecs || {})[t] || {};
             const needsRefit = SPEC_FIELDS.some((f) => f.refit && isSet(spec[f.key]) && f.def && Number(spec[f.key]) !== f.def(cat));
-            if (needsRefit && cat.canBeRefit) steps.push({ kind: 'refit', label: `${missing}× ${cat.caption} nach dem Kauf umrüsten`, cost: missing * price, href: null });
+            if (needsRefit && cat.canBeRefit) steps.push({ kind: 'refit', afterBuy: String(t), label: `${missing}× ${cat.caption} nach dem Kauf umrüsten`, cost: missing * price, href: null });
         }
 
         for (const r of rows) {
@@ -2962,7 +2962,7 @@ details.lwp-da-sec summary{cursor:pointer}
         const plannedBuy = (e, w) => e.hasPlan && e.steps.some((s) => s.kind === 'veh' && (w.fix.typeIds || [String(w.fix.typeId)]).includes(s.typeId));
         const fixes = ov.entries.flatMap((e) => e.warns
             .filter((w) => w.fix && !plannedBuy(e, w))
-            .map((w) => ({ kind: 'fix', label: `${w.fix.trainFirst ? 'Erst ausbilden, dann ' : ''}${w.fix.label} (für ${w.text.replace(/ ist nicht einsatzbereit$/, '')})`, cost: w.fix.cost, href: buyHref(e.b.id, [w.fix.typeId, ...(w.fix.typeIds || [])], 1), b: e.b })));
+            .map((w) => ({ kind: 'fix', typeId: String(w.fix.typeId), label: `${w.fix.trainFirst ? 'Erst ausbilden, dann ' : ''}${w.fix.label} (für ${w.text.replace(/ ist nicht einsatzbereit$/, '')})`, cost: w.fix.cost, href: buyHref(e.b.id, [w.fix.typeId, ...(w.fix.typeIds || [])], 1), b: e.b })));
         const steps = ov.entries
             .filter((e) => e.hasPlan)
             .flatMap((e) => e.steps.map((s) => {
@@ -2973,7 +2973,57 @@ details.lwp-da-sec summary{cursor:pointer}
             .concat(fixes)
             .filter((s) => s.cost > 0)
             .sort((a, b) => a.cost - b.cost || String(a.b.caption).localeCompare(String(b.b.caption), 'de'));
-        return steps;
+        return orderByParking(steps, (b) => {
+            const fp = freeParking(b, (ov.vehByBuilding || {})[b.id] || [], ov.catalog);
+            if (!fp) return null;
+            const cap = parkingCapacity({}, b, ov.catalog);
+            return { free: fp.free, abFree: fp.abFree, abTypes: cap ? cap.abTypes : new Set() };
+        }, (b, extId) => {
+            const ext = ((ov.catalog.buildings[b.building_type] || {}).extensions || [])[extId] || {};
+            const lots = Number(ext.givesParkingLots) || 0;
+            return isAbExt(ext) ? { gen: 0, ab: lots } : { gen: lots, ab: 0 };
+        });
+    }
+    // Käufe brauchen freie Stellplätze. Reicht der Platz einer Wache nicht, rückt der Kauf hinter ihren Ausbau
+    // (Stufe/Stellplatz-Erweiterung) und bekommt „Erst ausbauen, dann …“. Ohne passenden Ausbau ans Ende.
+    // parkingOf(b) → { free, abFree, abTypes } oder null (unbekannt → nichts umsortieren)
+    // extLots(b, extId) → { gen, ab } Stellplätze, die eine Erweiterung bringt
+    function orderByParking(steps, parkingOf, extLots) {
+        const st = new Map();
+        const state = (b) => {
+            if (!st.has(b.id)) st.set(b.id, { p: parkingOf(b), wait: [] });
+            return st.get(b.id);
+        };
+        const out = [];
+        const take = (s, x) => {
+            const ab = x.p.abTypes.has(String(s.typeId));
+            const n = s.cnt || Number((String(s.label).match(/^(\d+)×/) || [])[1]) || 1;
+            if ((ab ? x.p.abFree : x.p.free) < n) return false;
+            if (ab) x.p.abFree -= n; else x.p.free -= n;
+            return true;
+        };
+        const blocked = (s) => ({ ...s, cnt: Number((String(s.label).match(/^(\d+)×/) || [])[1]) || 1, label: `Erst ausbauen (zu wenig Stellplätze), dann ${s.label}`, parkWait: true });
+        for (const s of steps) {
+            const x = state(s.b);
+            if (!x.p) { out.push(s); continue; }
+            if ((s.kind === 'veh' || s.kind === 'fix') && s.typeId) {
+                if (take(s, x)) out.push(s); else x.wait.push(blocked(s));
+                continue;
+            }
+            // Umrüsten nach dem Kauf folgt seinem Kauf
+            if (s.kind === 'refit' && s.afterBuy && x.wait.some((w) => w.typeId === s.afterBuy)) { x.wait.push(s); continue; }
+            out.push(s);
+            if (s.kind === 'level' && s.toLevel > (Number(s.b.level) || 0)) x.p.free += s.toLevel - (Number(s.b.level) || 0);
+            else if (s.kind === 'ext' && s.extId >= 0) { const l = extLots(s.b, s.extId); x.p.free += l.gen; x.p.abFree += l.ab; } else continue;
+            const still = [];
+            for (const w of x.wait) {
+                if (w.kind === 'refit') { (still.some((y) => y.typeId === w.afterBuy) ? still : out).push(w); continue; }
+                if (take(w, x)) out.push(w); else still.push(w);
+            }
+            x.wait = still;
+        }
+        for (const x of st.values()) out.push(...x.wait);
+        return out;
     }
     const STEP_KIND = { level: 'Ausbau', ext: 'Erweiterung', veh: 'Kauf', refit: 'Umrüsten', fix: 'Einsatzbereit machen' };
     // V4: die nächsten 3 Schritte als kurze Liste für die Übersicht
@@ -3881,7 +3931,7 @@ details.lwp-da-sec summary{cursor:pointer}
             tile('besatzung', off.length ? 'warn' : 'ok', 'Außer Dienst (Status 6)', pl(off.length, 'Fahrzeug', 'Fahrzeuge'), off.length ? `${offCrewed} davon mit Personal` : 'alle im Dienst'),
             tile('dienst', aus.length ? 'warn' : 'ok', 'Ausbaubar', aus.length ? `${aus.length} Gebäude` : 'alles max.',
                 aus.length ? (affordable !== null ? `${affordable} sofort bezahlbar` : 'Stufen offen') : 'alle auf Höchststufe'),
-            tile('schritte', openTotal ? 'warn' : 'ok', 'Plan', `${openTotal} offene Punkte`, `${planned.length} Wachen geplant · ${fmtCredits(costTotal)} Credits bis zum Soll`),
+            tile('schritte', openTotal ? 'warn' : 'ok', 'Plan', `${openTotal} offene Punkte`, `${planned.length} Wachen geplant · davon ${nextStepsList().length} Schritte mit Kosten (${fmtCredits(costTotal)} Credits bis zum Soll)`),
             tile('wachen', warnTotal ? 'warn' : 'ok', 'Hinweise', `${warnTotal} Wachen`, warnTotal ? 'Erweiterung nicht einsatzbereit u. Ä.' : 'keine'),
             tile('umruesten', refitOpen ? 'warn' : 'ok', 'Umrüsten', refitOpen ? pl(refitOpen, 'Fahrzeug', 'Fahrzeuge') : 'alles fertig',
                 refitOpen ? `${refitNow} jetzt sinnvoll · ca. ${fmtCredits(refitCost)} Credits` : 'auf deinem Umrüst-Stand'),
@@ -7355,17 +7405,23 @@ details.lwp-da-sec summary{cursor:pointer}
         return { rows: best.sort((a, b) => b.sum / b.add - a.sum / a.add), locked, multi };
     }
 
-    // Was kostet die nächste Stufe? Gebäude: Katalogpreis; Erweiterung: Katalogpreis der ersten passenden (sonst null)
-    function prereqCost(key, catalog) {
+    // Was kosten `add` weitere? Gebäude: Neubaupreis laut Spiel (steigt bei manchen Typen mit der Anzahl);
+    // Erweiterung: Katalogpreis der ersten passenden × add (sonst null)
+    function prereqCost(key, catalog, buildings = [], add = 1) {
         const def = PREREQ_MAP[key];
         if (!def || !catalog || !catalog.buildings) return null;
         if (def.types && def.types.length && !def.ext) {
-            const b = catalog.buildings[def.types[0]];
-            return b && b.credits > 0 ? b.credits : null;
+            const t = def.types[0];
+            const b = catalog.buildings[t];
+            if (!b || !(b.credits > 0)) return null;
+            const have = buildings.filter((x) => String(x.building_type) === String(t)).length;
+            let sum = 0;
+            for (let i = 0; i < add; i++) sum += buildingNewCost(t, have + i, b.credits);
+            return sum;
         }
         for (const b of Object.values(catalog.buildings)) {
             const e = (b.extensions || []).find((x) => def.ext && def.ext.test(String(x.caption || '')));
-            if (e && e.credits > 0) return e.credits;
+            if (e && e.credits > 0) return e.credits * add;
         }
         return null;
     }
@@ -7375,6 +7431,27 @@ details.lwp-da-sec summary{cursor:pointer}
     // 100.000 + 200.000 × log2(vorhandene Feuerwachen − 22), davor der normale Preis.
     function fireStationCost(have, basePrice) {
         return have >= 23 ? 100000 + 200000 * Math.log2(have - 22) : basePrice;
+    }
+    // Neubaupreis eines Gebäudes, wenn du schon `have` davon hast (Formeln aus dem Katalog-Text des Spiels):
+    // Feuer-/Polizeiwache ab der 24. steigend, Berg-/Seenotrettung ab der 11. steigend, sonst Katalogpreis
+    function buildingNewCost(type, have, basePrice) {
+        const t = Number(type);
+        if (t === 0 || t === 6) return fireStationCost(have, basePrice);
+        if (t === 25 || t === 26) return have < 10 ? basePrice : Math.round(100000 + 100000 * Math.log(have - 9) / Math.log(5));
+        return basePrice;
+    }
+    // Je Anforderung die Gebäudetypen, auf denen ein passendes Fahrzeug stehen darf: { anf: Set(typ) }
+    function reqHostTypes(catalog, typeClasses) {
+        const out = {};
+        for (const [t, v] of Object.entries((catalog && catalog.vehicles) || {})) {
+            const pb = (v && v.possibleBuildings) || [];
+            if (!pb.length) continue;
+            for (const r of Object.keys(aaoProvides({ vehicle_types: { [t]: 1 } }, typeClasses))) {
+                const s = out[r] = out[r] || new Set();
+                pb.forEach((x) => s.add(Number(x)));
+            }
+        }
+        return out;
     }
     // Ø Credits der Einsätze, die du wirklich bekommst (aus dem Protokoll), sonst null
     function logAvgCredits(log, missions) {
@@ -7505,7 +7582,8 @@ details.lwp-da-sec summary{cursor:pointer}
             if (!picks.length) continue;
             for (const id of new Set(picks)) {
                 const a = byId.get(id);
-                (out[id] = out[id] || { id, caption: a.caption, n: 0, over: {} }).n++;
+                (out[id] = out[id] || { id, caption: a.caption, n: 0, over: {}, overCnt: {}, units: {} }).n++;
+                for (const u of aaoUnits(a)) out[id].units[u.k] = (out[id].units[u.k] || 0) + (out[id].n === 1 ? 1 : 0);
             }
             const need = e.need || {};
             const units = picks.flatMap((id) => aaoUnits(byId.get(id)).map((u) => ({ ...u, id, prov: aaoProvides(u.a, typeClasses) })));
@@ -7513,7 +7591,7 @@ details.lwp-da-sec summary{cursor:pointer}
             for (const u of units) for (const [r, n] of Object.entries(u.prov)) tot[r] = (tot[r] || 0) + n;
             // was der Vorschlag deckt, muss gedeckt bleiben (mehr als verlangt zählt nicht)
             const keep = Object.fromEntries(Object.entries(need).map(([r, n]) => [r, Math.min(n, tot[r] || 0)]));
-            const seen = new Set();
+            const cnt = {};
             for (const u of units.slice().reverse()) {
                 // Fahrzeuge, die der Planer gar nicht bewertet (keine bekannte Anforderung, oder nur RTW – den entscheidest
                 // du selbst), sind nie „überflüssig“
@@ -7522,9 +7600,14 @@ details.lwp-da-sec summary{cursor:pointer}
                 if (Object.entries(u.prov).some(([r, n]) => keep[r] && (tot[r] - n) < keep[r])) continue;
                 for (const [r, n] of Object.entries(u.prov)) tot[r] -= n;
                 const key = `${u.id}|${u.k}`;
-                if (seen.has(key)) continue;
-                seen.add(key);
+                cnt[key] = (cnt[key] || 0) + 1;
+                if (cnt[key] > 1) continue;
                 out[u.id].over[u.k] = (out[u.id].over[u.k] || 0) + 1;
+            }
+            // wie viele dieser Fahrzeuge je Einsatz zu viel waren (für „1 weniger“ statt „herausnehmen“)
+            for (const [key, n] of Object.entries(cnt)) {
+                const [id, k] = [key.slice(0, key.indexOf('|')), key.slice(key.indexOf('|') + 1)];
+                (out[id].overCnt[k] = out[id].overCnt[k] || []).push(n);
             }
         }
         return Object.values(out).filter((o) => Object.keys(o.over).length).sort((a, b) => b.n - a.n);
@@ -7568,7 +7651,9 @@ details.lwp-da-sec summary{cursor:pointer}
         return Object.values(out);
     }
     function buildRecommendations(log, ctx) {
-        const { rank, aaos = [], typeClasses = {}, buildings = [], reqName = (r) => r, label = (k) => k, slots = null } = ctx;
+        const { rank, aaos = [], typeClasses = {}, buildings = [], reqName = (r) => r, label = (k) => k, slots = null, hostTypes = null } = ctx;
+        // nur Gebäude, auf denen ein Fahrzeug für diese Anforderung stehen darf (z. B. Polizeihubschrauber nie auf einer SEG)
+        const hostsFor = (r) => (hostTypes && hostTypes[r] ? buildings.filter((b) => hostTypes[r].has(Number(b.building_type))) : buildings);
         const recs = [];
         const sure = (n) => n >= REC_SURE;
         const fmtCr = (n) => Math.round(n).toLocaleString('de-DE');
@@ -7589,7 +7674,7 @@ details.lwp-da-sec summary{cursor:pointer}
             if (o.short < REC_MIN || o.short / o.missions < 0.2) continue;
             const shortE = log.filter((e) => e.need && e.need[r] && ((e.cnt && e.cnt[r]) || 0) < e.need[r]);
             const gap = Math.max(1, median(shortE.map((e) => e.need[r] - ((e.cnt && e.cnt[r]) || 0))));
-            const st = commonStation(shortE, buildings);
+            const st = commonStation(shortE, hostsFor(r));
             recs.push({ kind: 'fahrzeug', n: o.short, sure: sure(o.short),
                 text: `${gap} × ${reqName(r)} mehr${st ? `, am besten auf ${st.b.caption}` : ''}.`,
                 why: `Bei ${o.short} von ${o.missions} Einsätzen war zu wenig frei (${Math.round(o.short / o.missions * 100)} %)${st ? `; ${st.n} davon lagen am nächsten an ${st.b.caption}` : ''}.` });
@@ -7597,8 +7682,8 @@ details.lwp-da-sec summary{cursor:pointer}
         // Standorte: Gegenden mit weiten Wegen
         for (const c of logGapCells(log)) {
             if (c.n < REC_MIN) continue;
-            const st = nearestStation(c, buildings);
             const topR = Object.entries(c.r).sort((a, b) => b[1] - a[1]).slice(0, 3);
+            const st = nearestStation(c, hostsFor(topR[0][0]));
             const where = st ? `ca. ${st.d.toFixed(0)} km ${st.dir} von ${st.b.caption}` : `${c.la.toFixed(3)}, ${c.lo.toFixed(3)}`;
             const far = !st || st.d > 5;
             // schon als Fahrzeug-Empfehlung für dieselbe Wache drin → nicht doppelt
@@ -7611,8 +7696,10 @@ details.lwp-da-sec summary{cursor:pointer}
         for (const o of logAaoSurplus(log, aaos, typeClasses)) {
             for (const [k, n] of Object.entries(o.over)) {
                 if (o.n < REC_MIN || n / o.n < 0.6) continue;
+                const has = (o.units || {})[k] || 1;
+                const less = Math.min(has, median((o.overCnt || {})[k] || [1]) || 1);
                 recs.push({ kind: 'aao', n, sure: sure(o.n),
-                    text: `AAO „${o.caption}“: ${aaoUnitName(k, reqName)} herausnehmen.`,
+                    text: less >= has ? `AAO „${o.caption}“: ${aaoUnitName(k, reqName)} herausnehmen.` : `AAO „${o.caption}“: ${less} × ${aaoUnitName(k, reqName)} weniger (statt ${has}).`,
                     why: `Bei ${n} von ${o.n} Einsätzen wurde dieses Fahrzeug nicht gebraucht.` });
             }
         }
@@ -7661,8 +7748,8 @@ details.lwp-da-sec summary{cursor:pointer}
         const fmt = (n) => Math.round(n).toLocaleString('de-DE');
         // 1) Freischalten
         const rows = w.rank.rows.slice(0, 15).map((x) => {
-            const cost = prereqCost(x.key, ov.catalog);
-            return `<tr><td>+${x.add} ${esc(lbl(x.key))}<div class="lwp-sub">du hast ${w.counts[x.key] || 0}${cost ? ` · je ca. ${fmt(cost)} Credits` : ''}</div></td>
+            const cost = prereqCost(x.key, ov.catalog, ov.buildings, x.add);
+            return `<tr><td>+${x.add} ${esc(lbl(x.key))}<div class="lwp-sub">du hast ${w.counts[x.key] || 0}${cost ? ` · ${x.add > 1 ? 'zusammen ' : ''}ca. ${fmt(cost)} Credits` : ''}</div></td>
                 <td class="lwp-right">${x.n}</td><td class="lwp-right">${fmt(x.credits)}</td>
                 <td class="lwp-sub">${esc(x.sample.join(', '))}${x.n > x.sample.length ? ' …' : ''}</td></tr>`;
         }).join('');
@@ -7726,13 +7813,13 @@ details.lwp-da-sec summary{cursor:pointer}
         const s4 = section('ew-use', '🚒 Wie oft wird welches Fahrzeug gebraucht?', `${few ? fewTxt : ''}
             ${use ? `<table class="lwp-table"><thead><tr><th>Anforderung</th><th class="lwp-right">Anteil Einsätze</th><th class="lwp-right">Einsätze</th><th class="lwp-right">max. auf einmal</th><th class="lwp-right">du hast</th><th class="lwp-right">zu wenig frei</th></tr></thead><tbody>${use}</tbody></table>
                 <div class="lwp-sub">Aus deinen gesammelten Einsätzen (alle Geräte), sichere und „vielleicht“-Anforderungen zusammen. 🛑 = in mindestens ${REC_MIN} Einsätzen und jedem fünften Fall zu wenig frei – ein Kauf lohnt sich dort am ehesten.</div>` : ''}`, false);
-        const ao = logAaoSurplus(log, w.aaos, tc).slice(0, 10).map((o) => `<li><b>${esc(o.caption)}</b> (${o.n}× vorgeschlagen): ${esc(Object.entries(o.over).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, n]) => `${aaoUnitName(k)} ${n === o.n ? 'jedes Mal' : `bei ${n} von ${o.n}`} nicht gebraucht`).join('; '))}</li>`).join('');
+        const ao = logAaoSurplus(log, w.aaos, tc).slice(0, 10).map((o) => `<li><b>${esc(o.caption)}</b> (${o.n}× vorgeschlagen): ${esc(Object.entries(o.over).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, n]) => `${(o.units[k] || 1) > 1 ? `${Math.min(o.units[k], median(o.overCnt[k] || [1]))} von ${o.units[k]} × ` : ''}${aaoUnitName(k)} ${n === o.n ? 'jedes Mal' : `bei ${n} von ${o.n}`} nicht gebraucht`).join('; '))}</li>`).join('');
         const s5 = section('ew-aao', '🚨 Welche AAO schickt mehr als nötig?', `${few ? fewTxt : ''}
             ${ao ? `<ul>${ao}</ul><div class="lwp-sub">Grundlage: der AAO-Vorschlag des Planers im Einsatzfenster. „Nicht gebraucht“ = der Einsatz wäre auch ohne dieses Fahrzeug gedeckt gewesen. Einsätze ohne passende AAO zeigt der Reiter AAO.</div>` : (few ? '' : statusLine('ok', 'Die vorgeschlagenen AAO passen genau.'))}`, false);
         // 0) Empfehlungen
         const fire = w.counts.fire_stations || 0;
         const slots = w.maxMissions ? { max: w.maxMissions, fire, cost: fireStationCost(fire, (ov.catalog.buildings[0] || {}).credits || 0), avg: logAvgCredits(log, w.missions) } : null;
-        const recs = buildRecommendations(log, { rank: w.rank, aaos: w.aaos, typeClasses: tc, buildings: ov.buildings, reqName, label: lbl, slots });
+        const recs = buildRecommendations(log, { rank: w.rank, aaos: w.aaos, typeClasses: tc, buildings: ov.buildings, reqName, label: lbl, slots, hostTypes: reqHostTypes(ov.catalog, tc) });
         const kindIcon = { kauf: '🛒', fahrzeug: '🚒', standort: '🗺️', aao: '🚨' };
         const recRows = recs.slice(0, 15).map((r) => `<li>${kindIcon[r.kind] || '💡'} <b>${esc(r.text)}</b> ${r.kind === 'kauf' ? '' : r.sure ? `<span title="genug Fälle">✅ sicher (${r.n})</span>` : `<span title="noch wenige Fälle">❔ Hinweis (${r.n})</span>`}
             <div class="lwp-sub">${esc(r.why)}</div></li>`).join('');
@@ -7942,6 +8029,7 @@ details.lwp-da-sec summary{cursor:pointer}
         const cfg = syncCfg();
         if (!cfg.token) return Promise.resolve({ ok: false, off: true });
         if (!force && cfg.lastSync && Date.now() - cfg.lastSync < SYNC_MIN_GAP && !cfg.dirty) return Promise.resolve({ ok: true, skipped: true });
+        const started = Date.now();
         syncBusy = (async () => {
             try {
                 const g = await syncFindGist();
@@ -7964,7 +8052,10 @@ details.lwp-da-sec summary{cursor:pointer}
                     if (g) await ghApi('PATCH', `/gists/${g.id}`, { files });
                     else { const created = await ghApi('POST', '/gists', { description: SYNC_DESC, public: false, files }); setSyncCfg({ gistId: created.id }); }
                 }
-                setSyncCfg({ lastSync: Date.now(), lastError: null, dirty: false, lastHere: diff.here.length, lastThere: diff.there.length, lastLog: Math.max(0, newHere) });
+                // Während des Hochladens geändert? Dann bleibt „dirty“ und es wird gleich noch einmal abgeglichen
+                const again = (syncCfg().dirtyAt || 0) >= started;
+                if (again) { clearTimeout(syncTimer); syncTimer = setTimeout(() => { syncNow(true); }, 5000); }
+                setSyncCfg({ lastSync: Date.now(), lastError: null, dirty: again, lastHere: diff.here.length, lastThere: diff.there.length, lastLog: Math.max(0, newHere) });
                 return { ok: true, here: diff.here.length, there: diff.there.length, log: Math.max(0, newHere) };
             } catch (e) {
                 console.warn('[Wachenplaner] Abgleich', e);
@@ -7977,7 +8068,7 @@ details.lwp-da-sec summary{cursor:pointer}
     // Nach eigener Änderung: 5 s warten (mehrere Klicks zusammen), dann hochladen
     function scheduleSync() {
         if (!syncCfg().token) return;
-        setSyncCfg({ dirty: true });
+        setSyncCfg({ dirty: true, dirtyAt: Date.now() });
         clearTimeout(syncTimer);
         syncTimer = setTimeout(() => { syncNow(true); }, 5000);
     }
@@ -8052,6 +8143,17 @@ details.lwp-da-sec summary{cursor:pointer}
         return null;
     }
 
+    // Hat das Spiel die Aktion wirklich übernommen? Vergleich vorher/nachher (Antwort 200 heißt nur „Seite geliefert“).
+    function daChanged(kind, before, after, typeId) {
+        if (!before || !after) return null;
+        const ext = (b) => (b.extensions || []).find((e) => Number(e.type_id) === Number(typeId));
+        if (kind === 'wache') return after.enabled !== before.enabled;
+        if (kind === 'erw') return !!ext(after) && !!ext(before) && ext(after).enabled !== ext(before).enabled;
+        if (kind === 'bau') return !!ext(after) && !ext(before);
+        if (kind === 'stufe') return (Number(after.level) || 0) > (Number(before.level) || 0);
+        return null;
+    }
+
     // Führt genau eine Aktion aus und liest danach nur diese Wache neu. Doppelklick/zweite Aktion gesperrt, solange eine läuft.
     async function daRun(kind, buildingId, typeId, doFetch = fetch) {
         if (da.busy) return false;
@@ -8061,6 +8163,18 @@ details.lwp-da-sec summary{cursor:pointer}
         da.busy = key;
         da.msg[buildingId] = { level: 'unk', text: '⏳ Spiel wird gefragt …' };
         try {
+            // Kauf nur, wenn der Stand noch zum Knopf passt (Knopf kann veraltet sein, z. B. Stufe schon erhöht)
+            let before = (ov.buildings || []).find((b) => b.id === Number(buildingId)) || null;
+            if (kind === 'stufe' || kind === 'bau') {
+                before = await gameJson(`/api/buildings/${Number(buildingId)}`);
+                const stale = kind === 'stufe' ? (Number(before && before.level) || 0) !== Number(typeId)
+                    : (before && before.extensions || []).some((e) => Number(e.type_id) === Number(typeId));
+                if (stale) {
+                    da.msg[buildingId] = { level: 'unk', text: 'Nichts gekauft: die Wache hat sich inzwischen geändert – „Neu laden“ drücken.' };
+                    da.last = da.msg[buildingId];
+                    return false;
+                }
+            }
             const token = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
             const opt = { method: a.method, credentials: 'same-origin', redirect: 'follow' };
             if (a.method === 'POST') {
@@ -8074,7 +8188,10 @@ details.lwp-da-sec summary{cursor:pointer}
             if (fresh && i >= 0) ov.buildings[i] = fresh;
             // Übersicht, Nächste Schritte und Kacheln rechnen mit ov.entries → neu berechnen, sonst stünde ein schon gekaufter Schritt noch da
             if (typeof computeEntries === 'function' && ov.store) computeEntries();
-            da.msg[buildingId] = { level: 'ok', text: kind === 'bau' ? 'Bau gestartet – das Spiel zeigt die Bauzeit auf der Wachenseite.' : kind === 'stufe' ? 'Ausbau gestartet.' : 'Umgestellt.' };
+            const changed = daChanged(kind, before, fresh, typeId);
+            da.msg[buildingId] = changed === false
+                ? { level: 'unk', text: 'Das Spiel meldet noch keine Änderung – bitte auf der Wachenseite nachsehen (evtl. zu wenig Credits).' }
+                : { level: 'ok', text: kind === 'bau' ? 'Bau gestartet – das Spiel zeigt die Bauzeit auf der Wachenseite.' : kind === 'stufe' ? 'Ausbau gestartet.' : 'Umgestellt.' };
             da.last = da.msg[buildingId];
             return true;
         } catch (e) {
@@ -8312,6 +8429,7 @@ details.lwp-da-sec summary{cursor:pointer}
         if (!bauab.list || Date.now() - bauab.ts > 60000) {
             bauab.ts = Date.now();
             bauab.list = await gameJson('/api/buildings').catch(() => bauab.list || []);
+            bauab.spacing = typeSpacing(bauab.list);
         }
         const type = sel.value;
         // Marker direkt lesen (aktuell auch während des Ziehens), sonst die versteckten Felder des Formulars
@@ -8324,7 +8442,7 @@ details.lwp-da-sec summary{cursor:pointer}
             box.style.margin = '6px 0';
             (sel.closest('.form-group') || sel.closest('.input-group') || sel).insertAdjacentElement('afterend', box);
         }
-        const spacing = typeSpacing(bauab.list);
+        const spacing = bauab.spacing || (bauab.spacing = typeSpacing(bauab.list));
         if (type === '' || !Number.isFinite(point.latitude) || !point.latitude) {
             box.innerHTML = statusLine('unk', '📏 Gebäudetyp wählen und Marker setzen – dann zeigt der Planer den Abstand zu deinen Gebäuden.');
         } else {
