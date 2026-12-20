@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.48.1
+// @version      0.48.2
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -4446,6 +4446,8 @@ details.lwp-da-sec summary{cursor:pointer}
     // ---------------------------------------------------------------
     const CAL_KEY = 'lwp_cal'; // { rooms: {raumId: {end, key, title, stations:{wachenId:n}}}, builds: {"wache:typ": {end, estimated, seen}} }
 
+    // Lese-Version: Steigt, wenn parseBuildEnd neue Formen kennt → gemerkte Schätzungen sofort neu lesen statt erst nach 1 Std.
+    const BUILD_PARSER = 2;
     const loadCal = () => Object.assign({ rooms: {}, builds: {} }, GM_getValue(CAL_KEY, {}) || {});
 
     // "7 Tage", "12 Stunden", "1 Tag 6 Stunden" → Millisekunden (0, wenn nicht lesbar)
@@ -4495,7 +4497,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 const prev = cal.builds[id];
                 // Bekannte Endzeit behalten; geschätzte höchstens einmal pro Stunde neu von der Wachenseite lesen
                 // Ohne Endzeit (keine Bauzeit im Katalog) ebenfalls höchstens einmal pro Stunde nachsehen
-                const recent = now - ((prev && prev.checked) || 0) < 36e5;
+                const recent = now - ((prev && prev.checked) || 0) < 36e5 && (prev && prev.parser) === BUILD_PARSER;
                 if (prev && ((prev.end > now && (!prev.estimated || recent)) || (prev.end === null && recent))) { active[id] = prev; continue; }
                 const ext = (catB.extensions || [])[e.type_id] || {};
                 let end = null;
@@ -4513,7 +4515,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 const seen = (prev && prev.seen) || now;
                 active[id] = end
                     ? { end, estimated: false, seen }
-                    : { end: seen + (durationMs(ext.duration) || 0), estimated: true, seen, checked: now };
+                    : { end: seen + (durationMs(ext.duration) || 0), estimated: true, seen, checked: now, parser: BUILD_PARSER };
                 if (!end && !durationMs(ext.duration)) active[id].end = null;
             }
         }
