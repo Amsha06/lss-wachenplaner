@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.46.1
+// @version      0.47.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -8464,6 +8464,82 @@ details.lwp-da-sec summary{cursor:pointer}
             spacingTick().catch((e) => console.error('[Wachenplaner] Bauabstand', e)).finally(() => { busy = false; });
         }, 500);
     }
+
+    // ---------------------------------------------------------------
+    // Spezialisierungen (v0.47): Auf der Wachenseite bei jeder noch nicht gebauten Erweiterung (#ausbauten) den Abstand
+    // zur nächsten eigenen Wache mit genau dieser Erweiterung zeigen. Nur lesen – kauft nichts.
+    // ---------------------------------------------------------------
+    // Schlüssel „Gebäudetyp:Erweiterung“; Werte = deine echten Ø-Abstände vom 20.12.2026, abgerundet
+    const EXT_SPACING_KM = {
+        '0:0': 5, '0:6': 3, '0:8': 9, '0:9': 5, '0:16': 9, '0:18': 7, '0:19': 8, '0:25': 12, '0:29': 9, '0:30': 8,
+        '4:9': 21, '5:0': 14, '25:1': 2,
+    };
+    // Standort nach Gelände (Wasser, Flughafen, Werk, Wald): nur „zu nah“ warnen
+    const EXT_TERRAIN = ['0:6', '0:8', '0:13', '0:30'];
+    // Stellplätze, Klassenräume, Zellen sind keine Spezialisierung
+    const EXT_SKIP = /Stellplatz|Klassenraum|Zelle/i;
+    // Feuerwache (Kleinwache) zählt wie Feuerwache usw.
+    const EXT_GROUP = { 18: 0, 19: 6, 20: 2 };
+    const extGroup = (t) => (EXT_GROUP[t] ?? Number(t));
+    const extKey = (type, ext) => `${extGroup(type)}:${ext}`;
+    const hasExt = (b, ext) => (b.extensions || []).some((e) => String(e.type_id) === String(ext));
+
+    // Wachen derselben Art (Gruppe) mit dieser Erweiterung
+    function extHolders(buildings, type, ext) {
+        return (buildings || []).filter((b) => extGroup(b.building_type) === extGroup(type) && hasExt(b, ext)
+            && Number.isFinite(Number(b.latitude)) && Number.isFinite(Number(b.longitude)));
+    }
+    // → { km, fixed, terrain } oder null
+    function extSpacingFor(type, ext, buildings) {
+        const key = extKey(type, ext);
+        const terrain = EXT_TERRAIN.includes(key);
+        if (EXT_SPACING_KM[key]) return { km: EXT_SPACING_KM[key], fixed: true, terrain };
+        const list = extHolders(buildings, type, ext);
+        if (list.length < 2) return null;
+        const nn = list.map((a) => Math.min(...list.filter((b) => b !== a).map((b) => distKm(a, b))));
+        return { km: Math.max(1, Math.floor(nn.reduce((s, x) => s + x, 0) / nn.length)), fixed: false, terrain };
+    }
+    // Zeile für eine Erweiterung auf Wache `self`
+    function extSpacingHtml(self, buildings, ext, extName) {
+        const km = (x) => x.toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+        const others = extHolders(buildings, self.building_type, ext).filter((b) => String(b.id) !== String(self.id));
+        if (!others.length) return statusLine('unk', `📏 Deine erste Wache mit ${esc(extName)} – kein Abstand zu vergleichen.`);
+        let near = null;
+        for (const b of others) { const d = distKm(self, b); if (!near || d < near.d) near = { b, d }; }
+        const want = extSpacingFor(self.building_type, ext, buildings);
+        const v = spacingVerdict(near.d, want && want.km, want && want.terrain);
+        const range = !want ? '' : want.terrain ? ` · mindestens ${km(want.km * SPACING_NEAR)} km, weiter ist ok (Standort nach Gelände)`
+            : ` · ${want.fixed ? 'Wunsch' : 'dein Ø'} ${km(want.km)} km, gut ${km(want.km * SPACING_NEAR)}–${km(want.km * SPACING_FAR)} km`;
+        return statusLine(v.lvl, `📏 Nächste Wache mit ${esc(extName)}: <b>${esc(near.b.caption)}</b>, ${km(near.d)} km – ${esc(v.text)}${range}`);
+    }
+
+    // Wachenseite: unter jede kaufbare Erweiterung eine Abstands-Zeile setzen
+    async function initExtSpacing(doc = document, buildingId = BUILDING_ID) {
+        const box = doc.getElementById('ausbauten');
+        if (!box || !buildingId) return 0;
+        const list = await gameJson('/api/buildings').catch(() => []);
+        const self = list.find((b) => String(b.id) === String(buildingId));
+        if (!self) return 0;
+        let n = 0;
+        for (const tr of box.querySelectorAll('tr')) {
+            const a = tr.querySelector('a[href*="/extension/credits/"]');
+            const m = a && a.getAttribute('href').match(/\/extension\/credits\/(\d+)/);
+            if (!m || tr.querySelector('.lwp-extabstand')) continue;
+            const cell = tr.children[0];
+            // Name aus deinen anderen Wachen (sauber), sonst erster Textknoten der Zeile (ohne Beschreibung)
+            const known = extHolders(list, self.building_type, m[1]).flatMap((b) => b.extensions).find((e) => String(e.type_id) === m[1]);
+            const textNode = [...cell.childNodes].map((x) => x.textContent.trim()).find(Boolean) || '';
+            const name = known ? known.caption : textNode.split(/\s{2,}|\n/)[0];
+            if (!name || EXT_SKIP.test(name) || hasExt(self, m[1])) continue;
+            const div = doc.createElement('div');
+            div.className = 'lwp-extabstand';
+            div.style.margin = '4px 0';
+            div.innerHTML = extSpacingHtml(self, list, m[1], name);
+            cell.appendChild(div);
+            n++;
+        }
+        return n;
+    }
     // Abgleich zwischen Geräten (nur mit Schlüssel): Hauptseite im Hintergrund (und alle 10 Min. fürs Einsatz-Protokoll), Wachenseite kurz abwarten (max. 4 s),
     // damit der Plan-Editor nicht mit einem veralteten Plan startet
     const syncFirst = (fn) => Promise.race([syncNow().catch(() => null), new Promise((r) => setTimeout(r, 4000))]).then(fn, fn);
@@ -8473,5 +8549,5 @@ details.lwp-da-sec summary{cursor:pointer}
     else if (assignMatch) initAssign();
     else if (missionMatch) initMission();
     else if (IS_VEHICLE_FORM) prefillVehicleForm();
-    else syncFirst(init);
+    else { syncFirst(init); initExtSpacing().catch((e) => console.error('[Wachenplaner] Erweiterungs-Abstand', e)); }
 })();
