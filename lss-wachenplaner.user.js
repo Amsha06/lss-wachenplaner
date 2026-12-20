@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.48.0
+// @version      0.48.1
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -4460,9 +4460,15 @@ details.lwp-da-sec summary{cursor:pointer}
     }
 
     // Restzeit oder Endzeit aus dem Status-Feld einer Erweiterungszeile lesen.
-    // Mögliche Formen: Countdown-Script mit Sekunden, „noch 2 Tage 04:10:00“, „fertig am 09.12.2026 14:24“.
+    // Mögliche Formen: Endzeit im Attribut data-end-time (seit 12/2026, Millisekunden), Countdown-Script mit Sekunden,
+    // „noch 2 Tage 04:10:00“, „fertig am 09.12.2026 14:24“.
     function parseBuildEnd(cell, now) {
         const html = cell.innerHTML;
+        const attr = html.match(/data-end-time=["']?(\d{9,})/);
+        if (attr) {
+            const v = Number(attr[1]);
+            return v < 1e12 ? v * 1000 : v; // Sekunden oder Millisekunden
+        }
         const text = cell.textContent.replace(/\s+/g, ' ');
         const sec = html.match(/[Cc]ountdown\w*\(\s*["']?(\d{2,})/);
         if (sec) return now + Number(sec[1]) * 1000;
