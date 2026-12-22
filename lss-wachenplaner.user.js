@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.49.1
+// @version      0.49.2
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -8825,7 +8825,8 @@ details.lwp-da-sec summary{cursor:pointer}
     // ---------------------------------------------------------------
     // Einsatzliste auf der Hauptseite (Ersatz für LSSM „extendedCallList“) – nur Anzeige, klickt nichts
     // - je Einsatz: 💰 Ø Credits · ⏱ Restzeit (aus dem Fortschrittsbalken geschätzt) · 🩺 Patienten · ⛓️ Gefangene
-    // - Leiste über der Liste: Sortierung (Spiel / Credits / neueste) und „Kompakt“ (nur Kopfzeilen)
+    // - Leiste über der Liste: Sortierung (Spiel / Credits / neueste) und „Kompakt“ (nur Kopfzeile mit Credits + Restzeit,
+    //   ohne Fortschrittsbalken – Wunsch 22.12.2026; die Restzeit wird weiter aus dem ausgeblendeten Balken gemessen)
     // Sortiert wird nur optisch (CSS order) – die Liste des Spiels bleibt unangetastet.
     // Im Spiel geprüft 22.12.2026: .missionSideBarEntry[mission_id][mission_type_id][data-additive-overlays],
     // #mission_caption_N, #mission_bar_N (style.width %), #mission_patients_N, #mission_prisoners_N
@@ -8833,13 +8834,14 @@ details.lwp-da-sec summary{cursor:pointer}
     const CALLLIST_KEY = 'lwp_calllist';
 
     // Restzeit in Minuten aus Messpunkten [{ t: ms, w: % }] (ältester zuerst). null = unbekannt/steht still
+    // Der Balken des Spiels zeigt die RESTARBEIT: er wird kleiner, solange Einheiten arbeiten (im Spiel gemessen 22.12.2026: 70 % → 69 %, 6 % → 3 %)
     function etaMinutes(samples) {
         if (!samples || samples.length < 2) return null;
         const a = samples[0], b = samples[samples.length - 1];
-        if (b.t - a.t < 20000 || b.w <= a.w) return null; // zu kurz gemessen oder kein Fortschritt
-        if (b.w >= 100) return 0;
-        const perMs = (b.w - a.w) / (b.t - a.t);
-        return Math.max(1, Math.round((100 - b.w) / perMs / 60000));
+        if (b.w <= 0) return 0;
+        if (b.t - a.t < 20000 || b.w >= a.w) return null; // zu kurz gemessen oder kein Fortschritt
+        const perMs = (a.w - b.w) / (b.t - a.t);
+        return Math.max(1, Math.round(b.w / perMs / 60000));
     }
 
     // Sortier-Schlüssel (kleiner = weiter oben). mode: spiel | credits | neu
@@ -8865,7 +8867,8 @@ details.lwp-da-sec summary{cursor:pointer}
         style.textContent = `.lwp-cl{font-size:11px;margin-left:4px;color:#888;white-space:nowrap}
             body.lwp-compact .missionSideBarEntry [id^="mission_missing_"],body.lwp-compact .missionSideBarEntry [id^="mission_patients_"],
             body.lwp-compact .missionSideBarEntry [id^="mission_patient_summary_"],body.lwp-compact .missionSideBarEntry [id^="mission_prisoners_"],
-            body.lwp-compact .missionSideBarEntry [id^="mission_pump_progress_"]{display:none!important}`;
+            body.lwp-compact .missionSideBarEntry [id^="mission_pump_progress_"],body.lwp-compact .missionSideBarEntry [id^="mission_bar_outer_"]{display:none!important}
+            body.lwp-compact .missionSideBarEntry .lwp-cl{font-size:12px;color:inherit;font-weight:bold}`;
         document.head.appendChild(style);
 
         const bar = document.createElement('div');
@@ -8895,7 +8898,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 const w = b ? parseFloat(b.style.width) : NaN;
                 let eta = null;
                 if (isFinite(w)) {
-                    const s = (bars.get(id) || []).filter((p) => now - p.t < 600000 && p.w <= w);
+                    const s = (bars.get(id) || []).filter((p) => now - p.t < 600000 && p.w >= w); // springt der Balken hoch (neue Anforderung), neu messen
                     s.push({ t: now, w });
                     bars.set(id, s);
                     eta = etaMinutes(s);
@@ -8926,7 +8929,7 @@ details.lwp-da-sec summary{cursor:pointer}
     // ---------------------------------------------------------------
     // Fahrzeugliste der Wachenseite (Ersatz für LSSM „extendedBuilding“)
     // - Fahrzeugtyp hinter dem Namen (wenn der Name ihn nicht nennt)
-    // - Besatzung zugewiesen/max mit Symbol, Link zur Personalzuweisung (nur Link)
+    // - Besatzung zugewiesen/max mit Symbol (nur Fahrzeuge mit Pflichtausbildung), Link zur Personalzuweisung (nur Link)
     // - Status-Knopf je Fahrzeug: ⏸ 6 (aus dem Dienst) bzw. ▶ 2 (zurück) – 1 Klick = 1 Fahrzeug, Doppelklick-Sperre
     //   (GET /vehicles/<id>/set_fms/<2|6>, wie der Fahrzeugstatus im Wachenplaner seit v0.18; vom Nutzer freigegeben 22.12.2026)
     // Im Spiel geprüft 22.12.2026: #vehicle_table, Spalten Bild | Name | Bearbeiten | FMS | Einsatz | Besatzung
@@ -8936,7 +8939,7 @@ details.lwp-da-sec summary{cursor:pointer}
         if (assigned === null || assigned === undefined || assigned === '' || !Number.isFinite(Number(assigned)) || !max) return { sym: '❔', text: `?/${max || '?'}` };
         assigned = Number(assigned);
         if (assigned >= max) return { sym: '✅', text: `${assigned}/${max}` };
-        if (min && assigned < min) return { sym: '⚠️', text: `${assigned}/${max} (min ${min})` };
+        if (min && assigned < min) return { sym: '⚠️', text: min >= max ? `${assigned}/${max}` : `${assigned}/${max} (min ${min})` };
         return { sym: '🔁', text: `${assigned}/${max}` };
     }
     // Welcher Status-Wechsel ist erlaubt? 1/2 → 6, 6 → 2, sonst (im Einsatz) keiner
@@ -8958,10 +8961,13 @@ details.lwp-da-sec summary{cursor:pointer}
                 s.textContent = c.caption;
                 a.insertAdjacentElement('afterend', s);
             }
+            // Besatzung nur bei Fahrzeugen mit Pflichtausbildung: alle anderen besetzt das Spiel selbst aus der Wache
+            // (im Spiel gesehen 22.12.2026: DLK 23 mit 0 zugewiesen fährt normal). Ziel wie im Wachenplaner-Kasten (assignRequirement).
+            const needs = hasCrewTraining(c);
             const max = Number(v.max_personnel_override) || (c.staff && c.staff.max) || 0;
-            const b = crewBadge(v.assigned_personnel_count, c.staff && c.staff.min, max);
+            const b = needs ? crewBadge(v.assigned_personnel_count, assignRequirement(v, c).target, max) : null;
             const crewCell = tr.cells[tr.cells.length - 1];
-            if (crewCell) {
+            if (crewCell && b) {
                 const l = document.createElement('a');
                 l.href = `/vehicles/${v.id}/zuweisung`;
                 l.className = 'btn btn-default btn-xs';
