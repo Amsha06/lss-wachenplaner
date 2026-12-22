@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.49.0
+// @version      0.49.1
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -8600,9 +8600,13 @@ details.lwp-da-sec summary{cursor:pointer}
                 : `<li style="display:flex;justify-content:space-between;gap:12px;padding:2px 0"><span>${esc(r[0])}</span><b>${esc(r[1])}</b></li>`)).join('')
                 + `<li class="divider"></li><li style="color:#888;font-size:11px">Wird alle 5 Minuten aktualisiert (${new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })}).</li>`;
         };
-        const load = () => { if (document.hidden) return; gameJson('/api/credits').then(render, () => render(null)); };
+        // Beim Start immer laden (auch im Hintergrund-Tab – sonst blieb „…“ stehen, im Spiel gefunden 22.12.2026),
+        // danach alle 5 Min. nur, wenn die Seite sichtbar ist, und beim Zurückkehren in den Tab
+        const load = () => gameJson('/api/credits').then(render, () => render(null));
+        let lastLoad = Date.now();
         load();
-        setInterval(load, 5 * 60 * 1000);
+        setInterval(() => { if (!document.hidden) { lastLoad = Date.now(); load(); } }, 5 * 60 * 1000);
+        document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - lastLoad > 5 * 60 * 1000) { lastLoad = Date.now(); load(); } });
     }
     // ---------------------------------------------------------------
     // Sprechwünsche (Ersatz für LSSM „enhancedTransportRequests“), vom Nutzer freigegeben am 22.12.2026
@@ -8641,6 +8645,15 @@ details.lwp-da-sec summary{cursor:pointer}
     }
 
     // Ist ein LSSM-Modul noch an? Dann macht der Wachenplaner es nicht doppelt. (liest nur; legt keine Datenbank an)
+    // Nur wenn LSSM auch wirklich läuft: Ist LSSM in Tampermonkey aus, bleibt seine Modulliste trotzdem im Browser
+    // gespeichert (im Spiel gefunden 22.12.2026) – dann zählt sie nicht.
+    async function lssmRunning(win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window, waitMs = 5000) {
+        for (let t = 0; t <= waitMs; t += 300) {
+            if (win.lssmv4) return true;
+            if (t < waitMs) await new Promise((r) => setTimeout(r, 300));
+        }
+        return false;
+    }
     let lssmModulesP = null;
     function lssmActiveModules() {
         if (!lssmModulesP) {
@@ -8654,7 +8667,7 @@ details.lwp-da-sec summary{cursor:pointer}
                     const v = await new Promise((res) => { const q = db.transaction('lssmv4Storage').objectStore('lssmv4Storage').get('activeModules'); q.onsuccess = () => res(q.result); q.onerror = () => res(null); });
                     return Array.isArray(v) ? v : (v && Array.isArray(v.value) ? v.value : []);
                 } finally { db.close(); }
-            })().catch(() => []);
+            })().then(async (list) => (list.length && await lssmRunning() ? list : [])).catch(() => []);
         }
         return lssmModulesP;
     }
