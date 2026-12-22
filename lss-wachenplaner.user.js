@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.49.2
+// @version      0.49.3
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -8942,6 +8942,8 @@ details.lwp-da-sec summary{cursor:pointer}
         if (min && assigned < min) return { sym: '⚠️', text: min >= max ? `${assigned}/${max}` : `${assigned}/${max} (min ${min})` };
         return { sym: '🔁', text: `${assigned}/${max}` };
     }
+    // Zahl aus der Spalte „Besatzung (Maximal)“ (nur die erste ganze Zahl, sonst 0)
+    const gameCrewMax = (text) => { const m = String(text || '').trim().match(/^(\d+)/); return m ? Number(m[1]) : 0; };
     // Welcher Status-Wechsel ist erlaubt? 1/2 → 6, 6 → 2, sonst (im Einsatz) keiner
     const fmsToggleTarget = (fmsNow) => ([1, 2].includes(Number(fmsNow)) ? 6 : Number(fmsNow) === 6 ? 2 : null);
 
@@ -8964,9 +8966,11 @@ details.lwp-da-sec summary{cursor:pointer}
             // Besatzung nur bei Fahrzeugen mit Pflichtausbildung: alle anderen besetzt das Spiel selbst aus der Wache
             // (im Spiel gesehen 22.12.2026: DLK 23 mit 0 zugewiesen fährt normal). Ziel wie im Wachenplaner-Kasten (assignRequirement).
             const needs = hasCrewTraining(c);
-            const max = Number(v.max_personnel_override) || (c.staff && c.staff.max) || 0;
-            const b = needs ? crewBadge(v.assigned_personnel_count, assignRequirement(v, c).target, max) : null;
             const crewCell = tr.cells[tr.cells.length - 1];
+            // Höchstwert: die Zahl, die das Spiel in „Besatzung (Maximal)“ zeigt (eigene Einstellung des Fahrzeugs);
+            // Katalog/override nur, wenn sie fehlt (im Spiel gesehen 22.12.2026: GW-G zeigt 3, Katalog sagt 9)
+            const max = gameCrewMax(crewCell && crewCell.textContent) || Number(v.max_personnel_override) || (c.staff && c.staff.max) || 0;
+            const b = needs ? crewBadge(v.assigned_personnel_count, Math.min(assignRequirement(v, c).target || max, max), max) : null;
             if (crewCell && b) {
                 const l = document.createElement('a');
                 l.href = `/vehicles/${v.id}/zuweisung`;
