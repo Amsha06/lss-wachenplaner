@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.50.0
+// @version      0.51.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -4015,6 +4015,7 @@ details.lwp-da-sec summary{cursor:pointer}
                         : ov.tab === 'einsaetze' ? renderEinsAaoTab()
                         : ov.tab === 'umruesten' ? renderUmruestenTab()
                         : ov.tab === 'dienst' ? renderDienstTab()
+                        : ov.tab === 'verband' ? renderVerbandTab()
                         : renderVorlagenTab();
         ov.el.innerHTML = `
             <div class="lwp-card lwp-modal" role="dialog" aria-label="Wachenplaner">
@@ -4034,7 +4035,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 ${DIAG.size ? `<div style="padding:8px 15px 0">${diagHtml()}</div>` : ''}
                 ${exportReminder()}
                 ${ov.tab === 'start' ? '' : overviewKpis()}
-                <nav class="lwp-tabs">${tabBtn('start', 'Übersicht')}${tabBtn('wachen', 'Wachen')}${tabBtn('schritte', 'Nächste Schritte')}${tabBtn('dienst', 'Ausbau & Dienst')}${tabBtn('besatzung', 'Besatzung')}${tabBtn('umruesten', 'Umrüsten')}${tabBtn('einsaetze', 'Einsätze & AAO')}${tabBtn('kalender', 'Kalender')}${tabBtn('vorlagen', 'Vorlagen')}${tabBtn('sicherung', 'Sicherung')}</nav>
+                <nav class="lwp-tabs">${tabBtn('start', 'Übersicht')}${tabBtn('wachen', 'Wachen')}${tabBtn('schritte', 'Nächste Schritte')}${tabBtn('dienst', 'Ausbau & Dienst')}${tabBtn('besatzung', 'Besatzung')}${tabBtn('umruesten', 'Umrüsten')}${tabBtn('einsaetze', 'Einsätze & AAO')}${tabBtn('kalender', 'Kalender')}${tabBtn('verband', 'Verband')}${tabBtn('vorlagen', 'Vorlagen')}${tabBtn('sicherung', 'Sicherung')}</nav>
                 <div class="lwp-tabpane" data-lwp-tabpane>${body}</div>
             </div>`;
         applyTheme(ov.el.querySelector('.lwp-card'));
@@ -4184,6 +4185,7 @@ details.lwp-da-sec summary{cursor:pointer}
             }
             if (on('[data-lwp-ovimport]')) { importData(() => openOverview(false, false)); return; }
             if (on('[data-lwp-calreload]')) { ov.calEvents = null; renderOverview(); return; }
+            if (on('[data-lwp-vbreload]')) { ov.vb = null; renderOverview(); return; }
             const st = on('[data-lwp-selftestnow]');
             if (st) { st.disabled = true; runSelftestNow(st).then(() => { (ov.secOpen = ov.secOpen || {}).selftest = true; renderOverview(); }); return; }
             if (on('[data-lwp-cleanup]')) { cleanupStorage(ov.buildings, Object.values(ov.vehByBuilding).flat(), true); (ov.secOpen = ov.secOpen || {}).speicher = true; renderOverview(); return; }
@@ -8893,11 +8895,12 @@ details.lwp-da-sec summary{cursor:pointer}
         const root = document.getElementById('missions');
         if (!root || document.getElementById('lwp-calllist') || await lssmModuleActive('extendedCallList')) return;
         const missions = await missionCache().catch(() => ({}));
-        const cfg = Object.assign({ sort: 'spiel', compact: false }, GM_getValue(CALLLIST_KEY, {}));
+        const cfg = Object.assign({ sort: 'spiel', compact: false, ally: '' }, GM_getValue(CALLLIST_KEY, {}));
         const bars = new Map(); // Einsatz-ID → Messpunkte
 
         const style = document.createElement('style');
-        style.textContent = `.lwp-cl{font-size:11px;margin-left:4px;color:#888;white-space:nowrap}
+        style.textContent = `.missionSideBarEntry.lwp-cl-hide{display:none!important}
+            .lwp-cl{font-size:11px;margin-left:4px;color:#888;white-space:nowrap}
             body.lwp-compact .missionSideBarEntry [id^="mission_missing_"],body.lwp-compact .missionSideBarEntry [id^="mission_patients_"],
             body.lwp-compact .missionSideBarEntry [id^="mission_patient_summary_"],body.lwp-compact .missionSideBarEntry [id^="mission_prisoners_"],
             body.lwp-compact .missionSideBarEntry [id^="mission_pump_progress_"],body.lwp-compact .missionSideBarEntry [id^="mission_bar_outer_"]{display:none!important}
@@ -8917,9 +8920,14 @@ details.lwp-da-sec summary{cursor:pointer}
         bar.innerHTML = `<span title="Wachenplaner">📋</span>
             <select class="form-control input-sm" style="width:auto;height:24px;padding:0 4px" title="Sortierung der Einsatzliste">
               <option value="spiel">Sortierung: Spiel</option><option value="credits">💰 Credits zuerst</option><option value="neu">🆕 Neueste zuerst</option></select>
-            <button type="button" class="btn btn-xs btn-default" title="Nur Kopfzeilen der Einsätze zeigen">▭ Kompakt</button>`;
+            <button type="button" class="btn btn-xs btn-default" title="Nur Kopfzeilen der Einsätze zeigen">▭ Kompakt</button>
+            <select class="form-control input-sm" data-lwp-ally style="width:auto;height:24px;padding:0 4px" title="Nur Verbandseinsätze filtern (eigene bleiben immer sichtbar)">
+              <option value="">🤝 Verband: alle</option><option value="ohne">🤝 Verband: ohne mich</option><option value="5000">🤝 Verband: ab 5.000</option><option value="10000">🤝 Verband: ab 10.000</option><option value="20000">🤝 Verband: ab 20.000</option></select>`;
         root.insertAdjacentElement('beforebegin', bar);
         const sel = bar.querySelector('select');
+        const ally = bar.querySelector('[data-lwp-ally]');
+        ally.value = cfg.ally || '';
+        ally.addEventListener('change', () => { cfg.ally = ally.value; save(); refresh(); });
         const btn = bar.querySelector('button');
         sel.value = cfg.sort;
         const save = () => GM_setValue(CALLLIST_KEY, cfg);
@@ -8955,6 +8963,11 @@ details.lwp-da-sec summary{cursor:pointer}
                 if (cfg.sort !== 'spiel' && list && list.style.display !== 'flex') Object.assign(list.style, { display: 'flex', flexDirection: 'column' });
                 if (cfg.sort === 'spiel' && list && list.style.display === 'flex') { list.style.display = ''; list.style.flexDirection = ''; }
                 e.style.order = cfg.sort === 'spiel' ? '' : String(callSortKey(cfg.sort, { id, cr }));
+                // Verbandseinsätze filtern: „ohne mich“ = Personen-Symbol des Spiels ausgeblendet (eigene Fahrzeuge noch nicht dort)
+                const inAlly = !!e.closest('[id^="mission_list"][id*="alliance"]');
+                const p = e.querySelector(`#mission_participant_${id}`);
+                const show = !inAlly || callAllianceVisible(cfg.ally, { mine: !!p && !p.classList.contains('hidden'), credits: cr || 0 });
+                e.classList.toggle('lwp-cl-hide', !show);
             }
             for (const id of bars.keys()) if (!root.querySelector(`.missionSideBarEntry[mission_id="${id}"]`)) bars.delete(id);
         }
@@ -9358,6 +9371,171 @@ details.lwp-da-sec summary{cursor:pointer}
             b.disabled = false;
         });
     }
+    // ---------------------------------------------------------------
+    // Verband (v0.51.0) – alles nur Anzeige, jede Spielaktion klickst du selbst
+    // 1. Reiter „Verband“: freie Verbandslehrgänge (mit deinem Ausbildungsbedarf) und Verbands-Krankenhäuser (für Admins)
+    // 2. Sprechwunsch: ⭐ markiert ein empfohlenes Krankenhaus – anfahren musst du selbst
+    // 3. Einsatzliste: Filter für Verbandseinsätze (ohne mich / ab X Credits)
+    // Im Spiel geprüft 23.12.2026: /api/alliance_schoolings → {result:[{id, education_title, running, open_spaces, finish_time, building_id}]};
+    // /api/alliance_buildings → [{id, caption, building_type (4 = KH), level, patient_count, extensions:[{caption, available, enabled}],
+    // alliance_share_credits_percentage, enabled}]; Betten = 10 + Stufe (eigene KH: Stufe 20 → 30 Betten, Stufe 0 → 10)
+    // ---------------------------------------------------------------
+    const VB_KH_TYPE = 4;
+    const VB_KH_MAX_LEVEL = 20;
+    // "2026-12-09 14:24:10 +0100" → ms (wie im Kalender)
+    const vbTime = (s) => new Date(String(s || '').trim().replace(' ', 'T').replace(/\s*([+-]\d{2}):?(\d{2})$/, '$1:$2')).getTime() || null;
+    // Lehrgangs-Schlüssel aus dem Titel (Katalog: caption / staffList / ohne „Lehrgang“)
+    function vbCourseKey(catalog, title) {
+        const all = Object.values((catalog && catalog.schoolings) || {}).flat();
+        const t = String(title || '').trim();
+        const s = all.find((x) => x.caption === t || x.staffList === t || String(x.caption).replace(/ Lehrgang$/, '') === t);
+        return s ? s.key : null;
+    }
+    // Freie Plätze je Lehrgang: [{ title, key, open, rooms:[{id, open, end, school}], end (frühestes Ende), need }]
+    function vbFreeCourses(list, schoolNames, catalog, need = {}, now = Date.now()) {
+        const by = new Map();
+        for (const r of list || []) {
+            const end = vbTime(r.finish_time);
+            if (!(r.open_spaces > 0) || (end && end < now)) continue;
+            const g = by.get(r.education_title) || { title: r.education_title, key: vbCourseKey(catalog, r.education_title), open: 0, rooms: [], end: null };
+            g.open += r.open_spaces;
+            g.rooms.push({ id: r.id, open: r.open_spaces, end, school: (schoolNames || {})[r.building_id] || `Schule ${r.building_id}` });
+            if (end && (!g.end || end < g.end)) g.end = end;
+            by.set(r.education_title, g);
+        }
+        return [...by.values()].map((g) => ({ ...g, need: g.key && need[g.key] ? need[g.key] : 0, rooms: g.rooms.sort((a, b) => b.open - a.open) }))
+            .sort((a, b) => (b.need > 0) - (a.need > 0) || b.need - a.need || b.open - a.open || String(a.title).localeCompare(String(b.title), 'de'));
+    }
+    // Ausbildungsbedarf (🛑 ausbilden) je Lehrgangs-Schlüssel aus den Lücken der Besatzung
+    const vbNeedByKey = (gaps) => (gaps || []).filter((g) => g.level === 'bad').reduce((n, g) => { n[g.key] = (n[g.key] || 0) + (g.missing || 0); return n; }, {});
+    // Verbands-Krankenhäuser: Stufe, Betten, Belegung, fehlende Fachabteilungen, Abgabe
+    function vbHospitals(albs) {
+        const khs = (albs || []).filter((b) => b.building_type === VB_KH_TYPE);
+        const deps = [...new Set(khs.flatMap((b) => (b.extensions || []).map((e) => e.caption)))].sort((a, b) => a.localeCompare(b, 'de'));
+        const rows = khs.map((b) => {
+            const have = new Set((b.extensions || []).filter((e) => e.enabled && e.available).map((e) => e.caption));
+            const beds = 10 + (Number(b.level) || 0);
+            const r = { id: b.id, caption: b.caption, level: Number(b.level) || 0, beds, patients: Number(b.patient_count) || 0,
+                share: Number(b.alliance_share_credits_percentage) || 0, missing: deps.filter((d) => !have.has(d)), enabled: b.enabled !== false };
+            r.issues = (r.level < VB_KH_MAX_LEVEL ? 1 : 0) + r.missing.length + (r.enabled ? 0 : 1) + (r.patients >= beds ? 1 : 0);
+            return r;
+        }).sort((a, b) => b.issues - a.issues || a.level - b.level || String(a.caption).localeCompare(String(b.caption), 'de'));
+        const sum = {
+            n: rows.length, beds: rows.reduce((s, r) => s + r.beds, 0), patients: rows.reduce((s, r) => s + r.patients, 0),
+            lowLevel: rows.filter((r) => r.level < VB_KH_MAX_LEVEL).length, missingDeps: rows.filter((r) => r.missing.length).length,
+            full: rows.filter((r) => r.patients >= r.beds).length, off: rows.filter((r) => !r.enabled).length,
+            shares: [...new Set(rows.map((r) => r.share))].sort((a, b) => a - b), deps,
+        };
+        return { rows, sum };
+    }
+    // Sprechwunsch: bestes Krankenhaus – freies Bett, Fachabteilung passt, eigenes vor Verband (keine Abgabe), dann wenig Abgabe, dann nah
+    // rows: [{ key, own, dist, free, dept (true/false/null), share }] → key oder null
+    function swBestHospital(rows) {
+        const ok = (rows || []).filter((r) => r.free > 0);
+        if (!ok.length) return null;
+        const deptRank = (r) => (r.dept === true ? 0 : r.dept === null ? 1 : 2);
+        const cost = (r) => (r.own ? 0 : (r.share || 0));
+        ok.sort((a, b) => deptRank(a) - deptRank(b) || cost(a) - cost(b) || (a.dist ?? 1e9) - (b.dist ?? 1e9));
+        return ok[0].key;
+    }
+    // Einsatzliste: Verbandseinsatz zeigen? f = '' | 'ohne' | Zahl (Mindest-Credits)
+    function callAllianceVisible(f, info) {
+        if (!f) return true;
+        if (f === 'ohne') return !info.mine;
+        return (info.credits || 0) >= Number(f);
+    }
+
+    // ---- Anzeige ----
+    // Reiter „Verband“ in der Übersicht – lädt beim ersten Öffnen (nur GET)
+    function renderVerbandTab() {
+        if (!ov.vb) {
+            if (!ov.vbLoading) {
+                ov.vbLoading = true;
+                Promise.all([gameJson('/api/alliance_schoolings').catch(() => null), gameJson('/api/alliance_buildings').catch(() => null)])
+                    .then(([s, b]) => {
+                        selfCheck('verband-lehrgaenge', !s || Array.isArray(s.result), 'Liste der Verbandslehrgänge hat ein anderes Format');
+                        selfCheck('verband-gebaeude', !b || Array.isArray(b), 'Liste der Verbandsgebäude hat ein anderes Format');
+                        ov.vb = { schoolings: s && Array.isArray(s.result) ? s.result : null, buildings: Array.isArray(b) ? b : null, at: Date.now() };
+                    })
+                    .finally(() => { ov.vbLoading = false; if (ov.tab === 'verband') renderOverview(); });
+            }
+            return '<div class="lwp-scroll"><p class="lwp-empty" style="margin-top:14px">Lade Verbandsdaten …</p></div>';
+        }
+        const names = {};
+        for (const b of ov.vb.buildings || []) names[b.id] = b.caption;
+        let need = {};
+        let needKnown = true;
+        try { const co = crewOverview(); need = vbNeedByKey(co.gaps); needKnown = !co.unknownStations; } catch (e) { needKnown = false; }
+        const cap = (c) => (c.key ? trainingCaption(ov.catalog, c.key) : c.title);
+        const ends = (t) => (t ? `endet ${esc(fmtDate(t))}` : '');
+        let courses;
+        if (!ov.vb.schoolings) courses = statusLine('unk', 'Verbandslehrgänge nicht lesbar (kein Verband?).');
+        else {
+            const list = vbFreeCourses(ov.vb.schoolings, names, ov.catalog, need);
+            courses = list.length ? list.map((c) => statusLine(c.need ? 'bad' : 'ok',
+                `<b>${esc(cap(c))}</b>: ${pl(c.open, 'Platz', 'Plätze')} frei${c.need ? ` · <b>dir fehlen ${c.need}</b>` : ''} <span class="lwp-sub">${pl(c.rooms.length, 'Raum', 'Räume')}, ${ends(c.end)}</span>`
+                + `<div class="lwp-sub">${c.rooms.map((r) => `<a href="/schoolings/${esc(r.id)}" data-lwp-href="/schoolings/${esc(r.id)}">${esc(r.school)}: ${r.open} frei</a>`).join(' · ')}</div>`)).join('')
+                : statusLine('ok', 'Gerade keine freien Plätze in Verbandslehrgängen.');
+            if (!needKnown) courses += statusLine('unk', 'Dein Ausbildungsbedarf ist noch nicht vollständig geladen – „dir fehlen“ erst nach „Ausbildungsstand laden“ im Reiter Besatzung.');
+        }
+        let khs;
+        if (!ov.vb.buildings) khs = statusLine('unk', 'Verbandsgebäude nicht lesbar.');
+        else {
+            const { rows, sum } = vbHospitals(ov.vb.buildings);
+            const line = (r) => `<tr><td>${SYM[r.issues ? (r.enabled ? 'warn' : 'bad') : 'ok']}</td><td>${esc(r.caption)}</td><td style="text-align:right">${r.level}/${VB_KH_MAX_LEVEL}</td>
+                <td style="text-align:right">${r.patients}/${r.beds}${r.patients >= r.beds ? ' 🛏️' : ''}</td><td style="text-align:right">${r.share} %</td>
+                <td>${r.missing.length ? `fehlt: ${esc(r.missing.join(', '))}` : '–'}${r.enabled ? '' : ' · außer Dienst'}</td></tr>`;
+            khs = sum.n ? `
+                ${statusLine(sum.lowLevel ? 'warn' : 'ok', `${sum.lowLevel} von ${sum.n} Krankenhäusern unter Stufe ${VB_KH_MAX_LEVEL} <span class="lwp-sub">(jede Stufe = 1 Bett mehr)</span>`)}
+                ${statusLine(sum.missingDeps ? 'warn' : 'ok', `${sum.missingDeps} mit fehlender Fachabteilung`)}
+                ${statusLine(sum.full ? 'warn' : 'ok', `Belegt: ${sum.patients} von ${sum.beds} Betten${sum.full ? ` · ${sum.full} voll` : ''}`)}
+                ${sum.off ? statusLine('bad', `${sum.off} außer Dienst`) : ''}
+                ${statusLine('unk', `Abgabe an den Verband: ${esc(sum.shares.join(' / '))} % <span class="lwp-sub">(ändern nur als Admin im Spiel)</span>`)}
+                <table class="table table-condensed" style="margin-top:6px"><thead><tr><th></th><th>Krankenhaus</th><th style="text-align:right">Stufe</th><th style="text-align:right">Patienten</th><th style="text-align:right">Abgabe</th><th>Hinweis</th></tr></thead>
+                <tbody>${rows.map(line).join('')}</tbody></table>` : statusLine('ok', 'Der Verband hat keine Krankenhäuser.');
+        }
+        return `<div class="lwp-scroll">
+            <div class="lwp-toolbar"><span>Stand ${esc(fmtDate(ov.vb.at))} · nur Anzeige, anmelden/ausbauen machst du im Spiel</span>
+                <button class="btn btn-default btn-sm" data-lwp-vbreload style="margin-left:auto">Aktualisieren</button></div>
+            <h5>🎓 Freie Plätze in Verbandslehrgängen</h5>${courses}
+            <h5 style="margin-top:14px">🏥 Verbands-Krankenhäuser</h5>${khs}</div>`;
+    }
+
+    // Sprechwunsch-Seite: ⭐ am empfohlenen Krankenhaus (Spalten über die Überschriften, damit Umstellungen nicht falsch lesen)
+    function initSwHospitalHint() {
+        const tables = [...document.querySelectorAll('table')].filter((t) => t.querySelector('a[id^="btn_approach_"]'));
+        if (!tables.length || document.querySelector('.lwp-sw-best')) return;
+        const rows = [];
+        tables.forEach((t, ti) => {
+            const heads = [...t.querySelectorAll('thead th, tr:first-child th')].map((h) => h.textContent.trim().toLowerCase());
+            const col = (re) => heads.findIndex((h) => re.test(h));
+            const cDist = col(/entfernung/);
+            const cBeds = col(/betten/);
+            const cShare = col(/abgabe/);
+            const cDept = col(/fachabteilung/);
+            // Eigene Krankenhäuser: erste Tabelle ohne Abgabe-Spalte
+            const own = cShare < 0;
+            for (const tr of t.querySelectorAll('tbody tr')) {
+                const btn = tr.querySelector('a[id^="btn_approach_"]');
+                if (!btn) continue;
+                const td = [...tr.children].map((c) => c.textContent.replace(/\s+/g, ' ').trim());
+                const num = (i) => (i < 0 ? null : Number(String(td[i] || '').replace(/\./g, '').replace(',', '.').match(/[\d.]+/) || NaN));
+                const freeTxt = cBeds < 0 ? '' : String(td[cBeds] || '');
+                const dept = cDept < 0 ? null : /\bja\b/i.test(td[cDept] || '') ? true : /\bnein\b/i.test(td[cDept] || '') ? false : null;
+                rows.push({ key: btn.id, own, dist: num(cDist), free: cBeds < 0 ? 1 : (Number((freeTxt.match(/\d+/) || [0])[0]) || 0), dept, share: cShare < 0 ? 0 : (num(cShare) || 0), t: ti });
+            }
+        });
+        const best = swBestHospital(rows);
+        if (!best) return;
+        const b = document.getElementById(best);
+        const r = rows.find((x) => x.key === best);
+        const tag = document.createElement('span');
+        tag.className = 'lwp-sw-best label label-info';
+        tag.style.cssText = 'margin-left:6px;font-size:11px';
+        tag.textContent = '⭐ Tipp';
+        tag.title = `Wachenplaner-Tipp: freies Bett${r.dept === true ? ', Fachabteilung passt' : ''}, ${r.own ? 'eigenes Krankenhaus (keine Abgabe)' : `Verband ${r.share} % Abgabe`}${r.dist !== null ? `, ${String(r.dist).replace('.', ',')} km` : ''}. Anfahren musst du selbst.`;
+        b.insertAdjacentElement('afterend', tag);
+    }
     // Abgleich zwischen Geräten (nur mit Schlüssel): Hauptseite im Hintergrund (und alle 10 Min. fürs Einsatz-Protokoll), Wachenseite kurz abwarten (max. 4 s),
     // damit der Plan-Editor nicht mit einem veralteten Plan startet
     const syncFirst = (fn) => Promise.race([syncNow().catch(() => null), new Promise((r) => setTimeout(r, 4000))]).then(fn, fn);
@@ -9369,6 +9547,6 @@ details.lwp-da-sec summary{cursor:pointer}
     else if (missionMatch) { initMission(); initMissionExtras().catch(() => null); }
     else if (IS_VEHICLE_FORM) prefillVehicleForm();
     else if (IS_ALLIANCE_MEMBERS) initAllianceActivity();
-    else if (IS_SW_PAGE) { /* Fahrzeugseite: nur die Sprechwunsch-Kette (oben) */ }
+    else if (IS_SW_PAGE) initSwHospitalHint(); // Fahrzeugseite: Sprechwunsch-Kette (oben) + ⭐ Krankenhaus-Tipp
     else syncFirst(init);
 })();
