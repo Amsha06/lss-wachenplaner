@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.51.1
+// @version      0.52.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -4016,6 +4016,7 @@ details.lwp-da-sec summary{cursor:pointer}
                         : ov.tab === 'umruesten' ? renderUmruestenTab()
                         : ov.tab === 'dienst' ? renderDienstTab()
                         : ov.tab === 'verband' ? renderVerbandTab()
+                        : ov.tab === 'lage' ? renderLageTab()
                         : renderVorlagenTab();
         ov.el.innerHTML = `
             <div class="lwp-card lwp-modal" role="dialog" aria-label="Wachenplaner">
@@ -4035,7 +4036,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 ${DIAG.size ? `<div style="padding:8px 15px 0">${diagHtml()}</div>` : ''}
                 ${exportReminder()}
                 ${ov.tab === 'start' ? '' : overviewKpis()}
-                <nav class="lwp-tabs">${tabBtn('start', 'Übersicht')}${tabBtn('wachen', 'Wachen')}${tabBtn('schritte', 'Nächste Schritte')}${tabBtn('dienst', 'Ausbau & Dienst')}${tabBtn('besatzung', 'Besatzung')}${tabBtn('umruesten', 'Umrüsten')}${tabBtn('einsaetze', 'Einsätze & AAO')}${tabBtn('kalender', 'Kalender')}${tabBtn('verband', 'Verband')}${tabBtn('vorlagen', 'Vorlagen')}${tabBtn('sicherung', 'Sicherung')}</nav>
+                <nav class="lwp-tabs">${tabBtn('start', 'Übersicht')}${tabBtn('lage', 'Lage')}${tabBtn('wachen', 'Wachen')}${tabBtn('schritte', 'Nächste Schritte')}${tabBtn('dienst', 'Ausbau & Dienst')}${tabBtn('besatzung', 'Besatzung')}${tabBtn('umruesten', 'Umrüsten')}${tabBtn('einsaetze', 'Einsätze & AAO')}${tabBtn('kalender', 'Kalender')}${tabBtn('verband', 'Verband')}${tabBtn('vorlagen', 'Vorlagen')}${tabBtn('sicherung', 'Sicherung')}</nav>
                 <div class="lwp-tabpane" data-lwp-tabpane>${body}</div>
             </div>`;
         applyTheme(ov.el.querySelector('.lwp-card'));
@@ -4186,6 +4187,7 @@ details.lwp-da-sec summary{cursor:pointer}
             if (on('[data-lwp-ovimport]')) { importData(() => openOverview(false, false)); return; }
             if (on('[data-lwp-calreload]')) { ov.calEvents = null; renderOverview(); return; }
             if (on('[data-lwp-vbreload]')) { ov.vb = null; renderOverview(); return; }
+            if (on('[data-lwp-swsignal]')) { swSignalToggle(); renderOverview(); return; }
             const st = on('[data-lwp-selftestnow]');
             if (st) { st.disabled = true; runSelftestNow(st).then(() => { (ov.secOpen = ov.secOpen || {}).selftest = true; renderOverview(); }); return; }
             if (on('[data-lwp-cleanup]')) { cleanupStorage(ov.buildings, Object.values(ov.vehByBuilding).flat(), true); (ov.secOpen = ov.secOpen || {}).speicher = true; renderOverview(); return; }
@@ -7894,7 +7896,7 @@ details.lwp-da-sec summary{cursor:pointer}
             ${few ? statusLine('wip', `Sammelt noch: ${log.length} von ${REC_LOG} Einsätzen – bis dahin nur die Kauf-Empfehlung. Gezählt wird jedes Einsatzfenster, das du vor dem Alarmieren öffnest.`) : ''}
             ${recRows ? `<ul class="lwp-rec">${recRows}</ul>` : statusLine('ok', 'Keine Empfehlung – es läuft rund.')}
             <div class="lwp-sub">Nur Vorschläge – kaufen, stationieren und AAO ändern machst du selbst. ✅ ab ${REC_SURE} Fällen, ❔ ab ${REC_MIN}.</div>`);
-        return `<div class="lwp-scroll" style="padding-top:10px">${loadBtn} <span class="lwp-sub">Stand ${esc(fmtDate(w.ts))}</span> ${syncTxt}${s0}${s1}${s4}${s2}${s3}${s5}</div>`;
+        return `<div class="lwp-scroll" style="padding-top:10px">${loadBtn} <span class="lwp-sub">Stand ${esc(fmtDate(w.ts))}</span> ${syncTxt}${s0}${renderMissionStats(log, w.missions, w.aaos)}${s1}${s4}${s2}${s3}${s5}</div>`;
     }
     // ---------------------------------------------------------------
     // Abgleich zwischen Geräten (v0.37) über einen GEHEIMEN GitHub-Gist (Datei lwp-sync.json).
@@ -8780,7 +8782,9 @@ details.lwp-da-sec summary{cursor:pointer}
             w.radioMessage = function (e) {
                 try {
                     if (e && e.id != null && e.fms_real != null) {
+                        const isNew = Number(e.fms_real) === 5 && !s5.has(e.id);
                         if (Number(e.fms_real) === 5) s5.set(e.id, e.mission_id || null); else s5.delete(e.id);
+                        if (isNew) swSignal(s5.size);
                         render();
                     }
                 } catch (err) { /* nur Anzeige */ }
@@ -8926,6 +8930,8 @@ details.lwp-da-sec summary{cursor:pointer}
 
         const style = document.createElement('style');
         style.textContent = `.missionSideBarEntry.lwp-cl-hide{display:none!important}
+            .missionSideBarEntry.lwp-cd-hot>.panel{outline:2px solid #d9534f;outline-offset:-2px}
+            .missionSideBarEntry.lwp-cd-hot .lwp-cl{color:#d9534f;font-weight:bold}
             .lwp-cl{font-size:11px;margin-left:4px;color:#888;white-space:nowrap}
             body.lwp-compact .missionSideBarEntry [id^="mission_missing_"],body.lwp-compact .missionSideBarEntry [id^="mission_patients_"],
             body.lwp-compact .missionSideBarEntry [id^="mission_patient_summary_"],body.lwp-compact .missionSideBarEntry [id^="mission_prisoners_"],
@@ -8948,7 +8954,8 @@ details.lwp-da-sec summary{cursor:pointer}
               <option value="spiel">Sortierung: Spiel</option><option value="credits">💰 Credits zuerst</option><option value="neu">🆕 Neueste zuerst</option></select>
             <button type="button" class="btn btn-xs btn-default" title="Nur Kopfzeilen der Einsätze zeigen">▭ Kompakt</button>
             <select class="form-control input-sm" data-lwp-ally style="width:auto;height:24px;padding:0 4px" title="Nur Verbandseinsätze filtern (eigene bleiben immer sichtbar)">
-              <option value="">🤝 Verband: alle</option><option value="ohne">🤝 Verband: ohne mich</option><option value="5000">🤝 Verband: ab 5.000</option><option value="10000">🤝 Verband: ab 10.000</option><option value="20000">🤝 Verband: ab 20.000</option></select>`;
+              <option value="">🤝 Verband: alle</option><option value="ohne">🤝 Verband: ohne mich</option><option value="5000">🤝 Verband: ab 5.000</option><option value="10000">🤝 Verband: ab 10.000</option><option value="20000">🤝 Verband: ab 20.000</option></select>
+            <button type="button" class="btn btn-xs btn-default" data-lwp-swsig title="Ton bei neuem Sprechwunsch (Browser-Meldung, wenn der Tab im Hintergrund ist)"></button>`;
         root.insertAdjacentElement('beforebegin', bar);
         const sel = bar.querySelector('select');
         const ally = bar.querySelector('[data-lwp-ally]');
@@ -8961,6 +8968,10 @@ details.lwp-da-sec summary{cursor:pointer}
         applyCompact();
         btn.addEventListener('click', () => { cfg.compact = !cfg.compact; save(); applyCompact(); });
         sel.addEventListener('change', () => { cfg.sort = sel.value; save(); refresh(); });
+        const sig = bar.querySelector('[data-lwp-swsig]');
+        const applySig = () => { const on = swSignalCfg().on; sig.textContent = on ? '🔔 Ton' : '🔕 Ton'; sig.classList.toggle('active', on); sig.setAttribute('aria-pressed', String(on)); };
+        applySig();
+        sig.addEventListener('click', () => { swSignalToggle(); applySig(); });
 
         function refresh() {
             const now = Date.now();
@@ -8979,7 +8990,13 @@ details.lwp-da-sec summary{cursor:pointer}
                 }
                 const pat = e.querySelectorAll(`#mission_patients_${id} > *`).length;
                 const pri = e.querySelectorAll(`#mission_prisoners_${id} > *`).length;
-                const txt = [cr && `💰 ${cr.toLocaleString('de-DE')}`, eta !== null && `⏱ ~${eta} Min.`, pat && `🩺 ${pat}`, pri && `⛓️ ${pri}`].filter(Boolean).join(' · ');
+                // Countdown des Spiels: bald vorbei und noch Fahrzeuge fehlen → ⏰ + roter Rahmen
+                const cdEl = e.querySelector('.mission_overview_countdown');
+                const cd = cdEl ? cdSeconds(cdEl.textContent, cdEl.getAttribute('timeleft')) : null;
+                const miss = e.querySelector(`#mission_missing_${id}`);
+                const hot = cdHot(cd, miss ? miss.textContent : '');
+                e.classList.toggle('lwp-cd-hot', hot);
+                const txt = [hot && `⏰ ${fmtSec(cd)} – es fehlt noch`, cr && `💰 ${cr.toLocaleString('de-DE')}`, eta !== null && `⏱ ~${eta} Min.`, pat && `🩺 ${pat}`, pri && `⛓️ ${pri}`].filter(Boolean).join(' · ');
                 let tag = e.querySelector('.lwp-cl');
                 const cap = e.querySelector(`#mission_caption_${id}`);
                 if (!tag && cap) { tag = document.createElement('span'); tag.className = 'lwp-cl'; cap.insertAdjacentElement('afterend', tag); }
@@ -9562,11 +9579,241 @@ details.lwp-da-sec summary{cursor:pointer}
         tag.title = `Wachenplaner-Tipp: freies Bett${r.dept === true ? ', Fachabteilung passt' : ''}, ${r.own ? 'eigenes Krankenhaus (keine Abgabe)' : `Verband ${r.share} % Abgabe`}${r.dist !== null ? `, ${String(r.dist).replace('.', ',')} km` : ''}. Anfahren musst du selbst.`;
         b.insertAdjacentElement('afterend', tag);
     }
+    // ---------------------------------------------------------------
+    // Lage (v0.52.0, Wunsch 23.12.2026) – nur Anzeige, jede Spielaktion klickst du selbst:
+    // - Reiter „Lage“: hängende Fahrzeuge (Status zu lange gleich), eigene Krankenhäuser (Betten, Fachabteilungen, wie oft voll)
+    // - Sprechwunsch-Signal: Ton (+ Browser-Meldung, wenn der Tab im Hintergrund ist) bei neuem Status 5, an/aus in der Einsatzleiste
+    // - Einsatzliste: ⏰ an Einsätzen mit laufendem Countdown (≤ 15 Min.), denen noch Fahrzeuge fehlen
+    // - Einsätze auswerten: Häufigste Einsatzarten + AAO-Reihenfolge nach Nutzung
+    // Im Spiel geprüft 23.12.2026: /api/vehicles fms_real; /api/buildings KH building_type 4 mit level, patient_count,
+    // extensions[{caption,enabled,available}]; jeder Einsatz hat .mission_overview_countdown[timeleft] (ohne Countdown: leer, 0),
+    // #mission_missing_N „Fehlende Fahrzeuge: …“. Ein laufender Countdown war beim Prüfen nicht da (❔ Text-Format).
+    // ---------------------------------------------------------------
+    const FMS_SINCE_KEY = 'lwp_fms_since';
+    const KH_HIST_KEY = 'lwp_kh_hist';
+    const SW_SIGNAL_KEY = 'lwp_sw_signal';
+    // Ab wann ein Status auffällt (Minuten)
+    const FMS_LIMITS = {
+        3: { min: 60, txt: 'Anfahrt dauert lange' }, 4: { min: 240, txt: 'lange am Einsatzort' },
+        5: { min: 10, txt: 'wartet auf Sprechwunsch' }, 6: { min: 12 * 60, txt: 'außer Dienst' }, 7: { min: 60, txt: 'Transport dauert lange' },
+    };
+    const CD_HOT_SEC = 15 * 60;
+
+    // Seit wann steht jedes Fahrzeug in seinem Status? since: { id: [fms, ms, sicher] } (rein)
+    // sicher = Wechsel selbst gesehen; sonst „seit mindestens“ (Spiel liefert keinen Zeitpunkt)
+    function fmsTrack(since, list, now = Date.now()) {
+        const out = {};
+        for (const v of list || []) {
+            const s = Number(v.fms_real);
+            const p = since && since[v.id];
+            out[v.id] = p && p[0] === s ? p : [s, now, !!p];
+        }
+        return out;
+    }
+    function fmsSet(since, id, fms, now = Date.now()) {
+        const s = Number(fms);
+        const p = since[id];
+        if (!p || p[0] !== s) since[id] = [s, now, !!p];
+        return since;
+    }
+    // Fahrzeuge, die zu lange im selben Status stehen, längste zuerst (rein)
+    function fmsStuck(list, since, now = Date.now()) {
+        const rows = [];
+        for (const v of list || []) {
+            const s = Number(v.fms_real);
+            const lim = FMS_LIMITS[s];
+            const p = since && since[v.id];
+            if (!lim || !p || p[0] !== s) continue;
+            const min = Math.floor((now - p[1]) / 60000);
+            if (min >= lim.min) rows.push({ id: v.id, caption: v.caption || v.vehicle_type_caption || `Fahrzeug ${v.id}`, fms: s, min, sure: !!p[2], txt: lim.txt, building: v.building_id });
+        }
+        return rows.sort((a, b) => b.min - a.min);
+    }
+    const fmtMin = (m) => (m >= 60 ? `${Math.floor(m / 60)} Std.${m % 60 ? ` ${m % 60} Min.` : ''}` : `${m} Min.`);
+
+    // Krankenhaus-Messungen: höchstens alle 30 Min. eine, 14 Tage aufheben (rein). hist: { s: [{ t, full: [ids] }] }
+    function khHistAdd(hist, rows, now = Date.now()) {
+        const s = (hist && Array.isArray(hist.s) ? hist.s : []).filter((x) => now - x.t < 14 * 86400000);
+        if (s.length && now - s[s.length - 1].t < 30 * 60000) return { s };
+        s.push({ t: now, full: rows.filter((r) => r.patients >= r.beds).map((r) => r.id) });
+        return { s };
+    }
+    const khFullCount = (hist, id) => (hist && hist.s ? hist.s.filter((x) => x.full.includes(id)).length : 0);
+
+    // Restzeit des Spiel-Countdowns in Sekunden: Text „hh:mm:ss“/„mm:ss“, sonst timeleft (ms). null = kein Countdown (rein)
+    function cdSeconds(text, timeleft) {
+        const m = String(text || '').match(/(\d+):(\d{2})(?::(\d{2}))?/);
+        if (m) return m[3] !== undefined ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : Number(m[1]) * 60 + Number(m[2]);
+        const t = Number(timeleft);
+        return t > 0 ? Math.round(t / 1000) : null;
+    }
+    // Hervorheben? Nur wenn der Countdown bald abläuft UND noch Fahrzeuge fehlen (rein)
+    const cdHot = (sec, missingText) => sec !== null && sec <= CD_HOT_SEC && /\S/.test(String(missingText || '').replace(/^[^:]*:/, ''));
+    const fmtSec = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+
+    // Häufigste Einsatzarten aus dem Einsatz-Protokoll (Varianten zusammengefasst) (rein)
+    function missionTypeRanking(log) {
+        const n = {};
+        for (const e of log || []) { const k = String(e.k).split('/')[0]; n[k] = (n[k] || 0) + 1; }
+        const total = (log || []).length;
+        return Object.entries(n).map(([k, c]) => ({ k, n: c, share: total ? c / total : 0 })).sort((a, b) => b.n - a.n || Number(a.k) - Number(b.k));
+    }
+    // AAO-Reihenfolge nach Nutzung je Spalte: wie oft der Planer den Knopf vorgeschlagen hat (rein)
+    // → [{ column, rows: [{ id, caption, color, n, now (Platz heute), want (Platz nach Nutzung) }], moves }]
+    function aaoUsageOrder(log, aaos) {
+        const n = {};
+        for (const e of log || []) for (const id of new Set((e.pk || []).map(String))) n[id] = (n[id] || 0) + 1;
+        const num = (c) => { const m = String(c).match(/^(\d+)\.(\d+)/); return m ? Number(m[1]) * 100 + Number(m[2]) : Infinity; };
+        const cols = {};
+        for (const a of aaos || []) (cols[a.column] = cols[a.column] || []).push({ id: String(a.id), caption: a.caption, color: a.color, n: n[String(a.id)] || 0, num: num(a.caption) });
+        return Object.entries(cols).map(([column, list]) => {
+            const cur = list.slice().sort((a, b) => a.num - b.num || String(a.caption).localeCompare(String(b.caption), 'de'));
+            cur.forEach((r, i) => { r.now = i + 1; });
+            const want = cur.slice().sort((a, b) => b.n - a.n || a.now - b.now);
+            want.forEach((r, i) => { r.want = i + 1; });
+            return { column: Number(column), rows: want, used: want.some((r) => r.n), moves: want.filter((r) => r.n && r.now !== r.want).length };
+        }).filter((c) => c.used).sort((a, b) => a.column - b.column);
+    }
+
+    // --- Sprechwunsch-Signal ---------------------------------------------------
+    const swSignalCfg = () => Object.assign({ on: false }, GM_getValue(SW_SIGNAL_KEY, {}));
+    function swBeep() {
+        try {
+            const w = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+            const AC = w.AudioContext || w.webkitAudioContext;
+            if (!AC) return;
+            const ac = swBeep.ac = swBeep.ac || new AC();
+            if (ac.resume) ac.resume();
+            [0, 0.25].forEach((d, i) => {
+                const o = ac.createOscillator();
+                const g = ac.createGain();
+                o.frequency.value = i ? 880 : 660;
+                g.gain.value = 0.15;
+                o.connect(g); g.connect(ac.destination);
+                o.start(ac.currentTime + d); o.stop(ac.currentTime + d + 0.18);
+            });
+        } catch (e) { /* ohne Ton */ }
+    }
+    // Neuer Sprechwunsch: Ton + (Tab im Hintergrund) Browser-Meldung, höchstens alle 20 s über alle Tabs
+    function swSignal(count, now = Date.now()) {
+        if (!swSignalCfg().on) return false;
+        const last = Number(GM_getValue('lwp_sw_signal_last', 0)) || 0;
+        if (now - last < 20000) return false;
+        GM_setValue('lwp_sw_signal_last', now);
+        swBeep();
+        try {
+            if (document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                new Notification('🚑 Sprechwunsch', { body: `${count} Fahrzeug${count === 1 ? '' : 'e'} mit Status 5`, tag: 'lwp-sw' });
+            }
+        } catch (e) { /* ohne Meldung */ }
+        return true;
+    }
+    function swSignalToggle() {
+        const c = swSignalCfg();
+        c.on = !c.on;
+        GM_setValue(SW_SIGNAL_KEY, c);
+        if (c.on) {
+            swBeep(); // Probeton – zeigt zugleich, dass der Browser Ton erlaubt
+            try { if (typeof Notification !== 'undefined' && Notification.permission === 'default') Notification.requestPermission(); } catch (e) { /* egal */ }
+        }
+        return c.on;
+    }
+
+    // --- Hauptseite: Status-Wechsel mitschreiben (für „hängende Fahrzeuge“) + Krankenhaus-Messung ---------------
+    function initFmsWatch() {
+        let since = GM_getValue(FMS_SINCE_KEY, {}) || {};
+        let dirty = false;
+        gameList('/api/vehicles').then((list) => { since = fmsTrack(since, list); GM_setValue(FMS_SINCE_KEY, since); }).catch(() => null);
+        const w = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+        const orig = w.radioMessage;
+        if (typeof orig === 'function') {
+            w.radioMessage = function (e) {
+                try { if (e && e.id != null && e.fms_real != null) { fmsSet(since, e.id, e.fms_real); dirty = true; } } catch (err) { /* nur Anzeige */ }
+                return orig.apply(this, arguments);
+            };
+        }
+        setInterval(() => { if (dirty) { dirty = false; GM_setValue(FMS_SINCE_KEY, since); } }, 30000);
+        const khSample = () => gameList('/api/buildings').then((b) => {
+            GM_setValue(KH_HIST_KEY, khHistAdd(GM_getValue(KH_HIST_KEY, null), vbHospitals((b || []).filter((x) => x.building_type === VB_KH_TYPE)).rows));
+        }).catch(() => null);
+        setTimeout(khSample, 60000);
+        setInterval(() => { if (!document.hidden) khSample(); }, 30 * 60000);
+    }
+
+    // --- Reiter „Lage“ ------------------------------------------------------------
+    function renderLageTab() {
+        const vehicles = Object.values(ov.vehByBuilding || {}).flat();
+        const since = fmsTrack(GM_getValue(FMS_SINCE_KEY, {}) || {}, vehicles);
+        GM_setValue(FMS_SINCE_KEY, since);
+        const bName = {};
+        for (const b of ov.buildings || []) bName[b.id] = b.caption;
+        const stuck = fmsStuck(vehicles, since);
+        const byS = {};
+        for (const r of stuck) byS[r.fms] = (byS[r.fms] || 0) + 1;
+        const stuckHtml = stuck.length
+            ? `${statusLine('warn', `${pl(stuck.length, 'Fahrzeug', 'Fahrzeuge')} auffällig lange im selben Status: ${Object.entries(byS).map(([s, n]) => `Status ${s}: ${n}`).join(' · ')}`)}
+                <table class="table table-condensed" style="margin-top:6px"><thead><tr><th>Fahrzeug</th><th>Wache</th><th>Status</th><th style="text-align:right">seit</th></tr></thead><tbody>
+                ${stuck.slice(0, 60).map((r) => `<tr><td><a href="/vehicles/${esc(r.id)}" data-lwp-href="/vehicles/${esc(r.id)}">${esc(r.caption)}</a></td><td>${esc(bName[r.building] || '')}</td>
+                    <td>${r.fms} · ${esc(r.txt)}</td><td style="text-align:right">${r.sure ? '' : '≥ '}${fmtMin(r.min)}</td></tr>`).join('')}</tbody></table>
+                ${stuck.length > 60 ? `<div class="lwp-sub">… und ${stuck.length - 60} weitere</div>` : ''}`
+            : statusLine('ok', 'Kein Fahrzeug hängt.');
+        const kh = vbHospitals((ov.buildings || []).filter((b) => b.building_type === VB_KH_TYPE));
+        const hist = khHistAdd(GM_getValue(KH_HIST_KEY, null), kh.rows);
+        GM_setValue(KH_HIST_KEY, hist);
+        const nS = hist.s.length;
+        const khRow = (r) => {
+            const full = khFullCount(hist, r.id);
+            const lvl = r.level < VB_KH_MAX_LEVEL;
+            const sym = !r.enabled ? 'bad' : (lvl || r.missing.length || full) ? 'warn' : 'ok';
+            const tips = [lvl && `Ausbau bis Stufe ${VB_KH_MAX_LEVEL} = ${VB_KH_MAX_LEVEL - r.level} Betten mehr`, r.missing.length && `fehlt: ${r.missing.join(', ')}`,
+                full && `${full}× von ${nS} Messungen voll`, !r.enabled && 'außer Dienst'].filter(Boolean);
+            return `<tr><td>${SYM[sym]}</td><td><a href="/buildings/${esc(r.id)}" data-lwp-href="/buildings/${esc(r.id)}">${esc(r.caption)}</a></td><td style="text-align:right">${r.level}/${VB_KH_MAX_LEVEL}</td>
+                <td style="text-align:right">${r.beds - r.patients} von ${r.beds}${r.patients >= r.beds ? ' 🛏️' : ''}</td><td>${tips.length ? esc(tips.join(' · ')) : '–'}</td></tr>`;
+        };
+        const s = kh.sum;
+        const khHtml = s.n ? `
+            ${statusLine(s.lowLevel ? 'warn' : 'ok', `${s.lowLevel} von ${s.n} Krankenhäusern unter Stufe ${VB_KH_MAX_LEVEL} <span class="lwp-sub">(jede Stufe = 1 Bett mehr)</span>`)}
+            ${statusLine(s.missingDeps ? 'warn' : 'ok', `${s.missingDeps} mit fehlender Fachabteilung`)}
+            ${statusLine(s.full ? 'warn' : 'ok', `Frei: ${s.beds - s.patients} von ${s.beds} Betten${s.full ? ` · ${s.full} gerade voll` : ''}`)}
+            <table class="table table-condensed" style="margin-top:6px"><thead><tr><th></th><th>Krankenhaus</th><th style="text-align:right">Stufe</th><th style="text-align:right">Betten frei</th><th>Hinweis</th></tr></thead>
+            <tbody>${kh.rows.map(khRow).join('')}</tbody></table>
+            <div class="lwp-sub">„voll“ zählt die Hauptseite alle 30 Min. mit (${pl(nS, 'Messung', 'Messungen')} in 14 Tagen).</div>`
+            : statusLine('ok', 'Du hast keine Krankenhäuser.');
+        const sw = swSignalCfg().on;
+        return `<div class="lwp-scroll">
+            <div class="lwp-toolbar"><span>Nur Anzeige – öffnen und handeln machst du im Spiel</span></div>
+            <h5>🚦 Hängende Fahrzeuge</h5>${stuckHtml}
+            <div class="lwp-sub">Grenzen: ${Object.entries(FMS_LIMITS).map(([k, l]) => `Status ${k} ab ${fmtMin(l.min)}`).join(' · ')} – „≥“ = Wechsel nicht selbst gesehen (Hauptseite war zu), mindestens so lange.</div>
+            <h5 style="margin-top:14px">🏥 Eigene Krankenhäuser</h5>${khHtml}
+            <h5 style="margin-top:14px">🔔 Sprechwunsch-Signal</h5>
+            ${statusLine(sw ? 'ok' : 'off', `${sw ? 'An' : 'Aus'}: Ton bei neuem Sprechwunsch, Browser-Meldung wenn der Spiel-Tab im Hintergrund ist (nur Hauptseite).`,
+        `<button class="btn btn-default btn-xs" data-lwp-swsignal>${sw ? '🔕 Ausschalten' : '🔔 Einschalten'}</button>`)}
+            </div>`;
+    }
+
+    // Einsätze auswerten: häufigste Einsatzarten + AAO-Reihenfolge nach Nutzung (HTML)
+    function renderMissionStats(log, missions, aaos) {
+        const few = (log || []).length < 30;
+        const rank = missionTypeRanking(log).slice(0, 15);
+        const name = (k) => ((missions || {})[k] || {}).n || `Einsatz ${k}`;
+        const rankHtml = rank.length ? `<table class="lwp-table"><thead><tr><th>Einsatzart</th><th class="lwp-right">gesehen</th><th class="lwp-right">Anteil</th></tr></thead><tbody>
+            ${rank.map((r) => `<tr><td>${esc(name(r.k))}</td><td class="lwp-right">${r.n}</td><td class="lwp-right"><span class="lwp-usebar" style="--p:${Math.max(2, Math.round(r.share * 100))}%"></span> ${Math.round(r.share * 100)} %</td></tr>`).join('')}</tbody></table>` : '';
+        const cols = aaoUsageOrder(log, aaos || []);
+        const colHtml = cols.map((c) => `<div style="margin-top:6px"><b>Spalte ${c.column}</b> ${c.moves ? `<span class="lwp-sub">· ${pl(c.moves, 'Knopf steht', 'Knöpfe stehen')} anders als nach Nutzung</span>` : '✅ <span class="lwp-sub">Reihenfolge passt</span>'}
+            <table class="lwp-table"><thead><tr><th class="lwp-right">Platz</th><th>Knopf</th><th class="lwp-right">vorgeschlagen</th><th>heute</th></tr></thead><tbody>
+            ${c.rows.slice(0, 12).map((r) => `<tr><td class="lwp-right">${r.want}</td><td><span class="lwp-aao-chip" style="background:#${esc(r.color || 'ccc')};color:${aaoTextColor(r.color || 'cccccc')}">${esc(r.caption)}</span></td>
+                <td class="lwp-right">${r.n ? `${r.n}×` : '–'}</td><td>${r.now === r.want ? '=' : r.now > r.want ? `⬆️ steht auf Platz ${r.now}` : `⬇️ steht auf Platz ${r.now}`}</td></tr>`).join('')}</tbody></table></div>`).join('');
+        return section('ew-haeufig', '📈 Welche Einsätze kommen am häufigsten?', `${few ? statusLine('wip', `Erst ${(log || []).length} Einsätze gesammelt – aussagekräftig ab etwa 30.`) : ''}
+            ${rankHtml || statusLine('unk', 'Noch keine Einsätze gesammelt – gezählt wird jedes Einsatzfenster, das du vor dem Alarmieren öffnest.')}
+            <h5 style="margin-top:10px">🔢 AAO-Reihenfolge nach Nutzung</h5>
+            ${colHtml || statusLine('unk', 'Noch keine AAO-Vorschläge gesammelt.')}
+            <div class="lwp-sub">„vorgeschlagen“ = wie oft der Planer den Knopf im Einsatzfenster empfohlen hat. Umsortieren (Nummern ändern) machst du im Spiel – oder sag Bescheid, wenn ich es wie beim letzten Mal übernehmen soll.</div>`, false);
+    }
     // Abgleich zwischen Geräten (nur mit Schlüssel): Hauptseite im Hintergrund (und alle 10 Min. fürs Einsatz-Protokoll), Wachenseite kurz abwarten (max. 4 s),
     // damit der Plan-Editor nicht mit einem veralteten Plan startet
     const syncFirst = (fn) => Promise.race([syncNow().catch(() => null), new Promise((r) => setTimeout(r, 4000))]).then(fn, fn);
     if (!IS_MAIN || window.top !== window.self) initSprechwunsch().catch(() => null);
-    if (IS_MAIN) { addMenuEntry(); initCreditsInfo(); initSprechCounter(); initCallList().catch(() => null); initBuildingFilter().catch(() => null); initChatExtras().catch(() => null); initNewBuildingMemory().catch(() => null); initStartNotice(); initMissionSeen(); initBuildSpacing(); initAllianceActivityAuto(); syncNow().catch(() => null); setInterval(() => syncNow().catch(() => null), 10 * 60 * 1000); }
+    if (IS_MAIN) { addMenuEntry(); initCreditsInfo(); initSprechCounter(); initFmsWatch(); initCallList().catch(() => null); initBuildingFilter().catch(() => null); initChatExtras().catch(() => null); initNewBuildingMemory().catch(() => null); initStartNotice(); initMissionSeen(); initBuildSpacing(); initAllianceActivityAuto(); syncNow().catch(() => null); setInterval(() => syncNow().catch(() => null), 10 * 60 * 1000); }
     else if (LEVEL_HASH) initLevel();
     else if (BUY_HASH) initBuy();
     else if (assignMatch) initAssign();
