@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.52.0
+// @version      0.53.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -3880,7 +3880,7 @@ details.lwp-da-sec summary{cursor:pointer}
         return `
             <div class="lwp-toolbar">
                 <span>Aktuell: ${esc(count(ov.store))}. Datei-Export ${last ? `zuletzt am ${esc(fmtDate(last))}` : 'noch nie'}.</span>
-                <span class="lwp-sub" data-lwp-listsrc title="Frische Wachen-/Fahrzeuglisten werden von LSSM übernommen (spart Abfragen), sonst lädt der Planer selbst">Spieldaten: ${['/api/buildings', '/api/vehicles'].map((u) => `${u.slice(5) === 'buildings' ? 'Wachen' : 'Fahrzeuge'} ${listSource[u] === 'lssm' ? '✅ von LSSM übernommen' : listSource[u] === 'spiel' ? '⬇️ selbst geladen' : '–'}`).join(', ')} · Katalog: ${catalogSource === 'online' ? '✅ LSSM online' : catalogSource === 'cache' ? '🔁 gespeichert (LSSM nicht erreichbar)' : catalogSource === 'builtin' ? `📦 eingebaut, Stand ${CATALOG_BUILTIN_STAND.split('-').reverse().join('.')} (LSSM nicht erreichbar)` : '–'}</span>
+                <span class="lwp-sub" data-lwp-listsrc title="Wachen-/Fahrzeuglisten lädt der Planer selbst vom Spiel; Katalog (Personal, Preise, Typen) online, sonst eingebauter Stand">Spieldaten: ${['/api/buildings', '/api/vehicles'].map((u) => `${u.slice(5) === 'buildings' ? 'Wachen' : 'Fahrzeuge'} ${listSource[u] === 'lssm' ? '✅ übernommen' : listSource[u] === 'spiel' ? '⬇️ selbst geladen' : '–'}`).join(', ')} · Katalog: ${catalogSource === 'online' ? '✅ online' : catalogSource === 'cache' ? '🔁 gespeichert (online nicht erreichbar)' : catalogSource === 'builtin' ? `📦 eingebaut, Stand ${CATALOG_BUILTIN_STAND.split('-').reverse().join('.')} (online nicht erreichbar)` : '–'}</span>
                 <button class="btn btn-danger btn-sm" data-lwp-ovexport style="margin-left:auto">Jetzt als Datei sichern</button>
                 <button class="btn btn-default btn-sm" data-lwp-ovimport>Datei einlesen</button>
             </div>
@@ -7254,7 +7254,7 @@ details.lwp-da-sec summary{cursor:pointer}
     // ---------------------------------------------------------------
     const CLEANUP_KEY = 'lwp_cleanup';
     const STORAGE_KEYS = {
-        lwp_data: 'Pläne und Vorlagen', lwp_backups: 'Schnappschüsse', lwp_missions5: 'Einsatzliste (kompakt)', lwp_catalog: 'Katalog (LSSM)',
+        lwp_data: 'Pläne und Vorlagen', lwp_backups: 'Schnappschüsse', lwp_missions5: 'Einsatzliste (kompakt)', lwp_catalog: 'Katalog (online)',
         lwp_train: 'Personal & Ausbildung je Wache', lwp_cal: 'Kalender', lwp_limits: 'Umrüst-Grenzen', lwp_crewmax: 'Besatzungsgrößen',
         lwp_aaolist: 'AAO-Knöpfe', lwp_aaoclasses: 'AAO-Klassen', lwp_missionseen: 'Gesehene Einsätze', lwp_fms6: 'Status 6',
         lwp_known_buildings: 'Bekannte Wachen', lwp_kpihist: 'Kachel-Verlauf', lwp_selftest: 'Selbsttest', lwp_refitting: 'Laufende Umrüstungen', lwp_crewdirty: 'Neu lesen nach Zuweisung',
@@ -7901,7 +7901,7 @@ details.lwp-da-sec summary{cursor:pointer}
     // ---------------------------------------------------------------
     // Abgleich zwischen Geräten (v0.37) über einen GEHEIMEN GitHub-Gist (Datei lwp-sync.json).
     // Abgeglichen: Pläne je Wache, Vorlagen, einige Einstellungen; seit v0.39 auch Einsatz-Protokoll und gesehene Einsätze
-    // (eigene Datei lwp-einsaetze.json). Nicht: Ausbildungsstand, Zwischenspeicher.
+    // (eigene Datei lwp-einsaetze.json), seit v0.53 Verbands-Aktivität (lwp-aktivitaet.json). Nicht: Ausbildungsstand, Zwischenspeicher.
     // Je Eintrag ein Änderungszeitpunkt (lwp_syncmeta); beim Zusammenführen gewinnt je Eintrag der neuere, gelöschte
     // Einträge bleiben als „gelöscht“ markiert. Vor jedem Übernehmen fremder Änderungen: Schnappschuss (Reiter Sicherung).
     // Der Zugangsschlüssel (nur Recht „gist“) liegt nur auf diesem Gerät (lwp_synccfg), nie im Export/Gist.
@@ -8000,6 +8000,7 @@ details.lwp-da-sec summary{cursor:pointer}
     // Gesehene Einsätze: jedes Gerät schreibt nur seinen eigenen Platz (seen[geräteId]); zusammengezählt wird beim Lesen
     // (combineSeen), so zählt kein Abgleich doppelt.
     const SYNC_FILE_M = 'lwp-einsaetze.json';
+    const SYNC_FILE_A = 'lwp-aktivitaet.json';
     function syncDeviceId() {
         let { dev } = syncCfg();
         if (!dev) { dev = `d${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`; setSyncCfg({ dev }); }
@@ -8089,6 +8090,10 @@ details.lwp-da-sec summary{cursor:pointer}
     async function syncGistMissions(g) {
         try { const d = JSON.parse((await syncGistText(g, SYNC_FILE_M)) || 'null'); return d && d.version ? d : null; } catch (e) { return null; }
     }
+    // Verbands-Aktivität aus dem Gist; kaputt/fehlend → null
+    async function syncGistActivity(g) {
+        try { return JSON.parse((await syncGistText(g, SYNC_FILE_A)) || 'null'); } catch (e) { return null; }
+    }
 
     let syncBusy = null;
     let syncTimer = null;
@@ -8117,6 +8122,12 @@ details.lwp-da-sec summary{cursor:pointer}
                 const files = {};
                 if (diff.there.length || !g) files[SYNC_FILE] = { content: JSON.stringify(merged) };
                 if (!sameJson(remoteM, mm.doc)) files[SYNC_FILE_M] = { content: JSON.stringify(mm.doc) };
+                // Verbands-Aktivität: Messungen aller Geräte vereinen
+                const remoteA = g ? await syncGistActivity(g) : null;
+                const localA = GM_getValue(ACT_KEY, null);
+                const act = mergeActivity(localA, remoteA);
+                if (act && !sameJson(localA, act)) GM_setValue(ACT_KEY, act);
+                if (act && !sameJson(remoteA, act)) files[SYNC_FILE_A] = { content: JSON.stringify(act) };
                 if (Object.keys(files).length) {
                     if (g) await ghApi('PATCH', `/gists/${g.id}`, { files });
                     else { const created = await ghApi('POST', '/gists', { description: SYNC_DESC, public: false, files }); setSyncCfg({ gistId: created.id }); }
@@ -8151,7 +8162,7 @@ details.lwp-da-sec summary{cursor:pointer}
                     : statusLine('wip', 'Schlüssel eingetragen – noch nicht abgeglichen.');
         return `<div class="lwp-section-box" style="margin:10px 0;padding:8px 10px;border:1px solid var(--lwp-line);border-radius:6px">
             <b>🔄 Abgleich zwischen Geräten (GitHub-Gist)</b>
-            <div class="lwp-sub">Pläne, Vorlagen, Einstellungen und Einsatz-Protokoll gleich auf allen Geräten. Gespeichert in einem geheimen Gist deines GitHub-Kontos
+            <div class="lwp-sub">Pläne, Vorlagen, Einstellungen, Einsatz-Protokoll und Verbands-Aktivität gleich auf allen Geräten. Gespeichert in einem geheimen Gist deines GitHub-Kontos
             (nicht auffindbar, aber für jeden lesbar, der die genaue Adresse kennt). Je Wache/Vorlage gewinnt die neuere Änderung; vorher wird ein Schnappschuss angelegt.</div>
             ${st}
             ${c.token ? `<div style="margin-top:6px"><button class="btn btn-default btn-xs" data-lwp-syncnow>Jetzt abgleichen</button>
@@ -9278,12 +9289,12 @@ details.lwp-da-sec summary{cursor:pointer}
         }).observe(document.body, { childList: true, subtree: true });
     }
     // ---------------------------------------------------------------
-    // Verbands-Aktivität (für Admins) – nur lesen, nur auf diesem Gerät gespeichert
+    // Verbands-Aktivität (für Admins) – nur lesen; seit v0.53 im Geräte-Abgleich (Gist-Datei lwp-aktivitaet.json)
     // Das Spiel zeigt pro Mitglied nur „Verdiente Credits“ (Gesamtsumme) und „online ja/nein“, kein „zuletzt online“.
     // Deshalb: einmal am Tag die Mitgliederliste lesen und die Credits merken. Wer seitdem verdient hat, spielt.
     // - Mitgliederseite /verband/mitglieder/<id>: Knopf „📊 Aktivität“ mit Zählern und Tabelle (Credits/Tag), Namen kopieren
     // - Hauptseite: misst danach selbst einmal am Tag weiter (nur wenn die Übersicht schon einmal geöffnet wurde)
-    // - Nicht im Geräte-Abgleich (Gist) und nicht im Export: Daten anderer Spieler bleiben hier
+    // - Nicht im Export (Datei); im geheimen Gist nur, wenn der Abgleich eingerichtet ist
     // Im Spiel geprüft 23.12.2026: /api/allianceinfo → id, users[{id,name,roles,online}]; Mitgliederseite 20 pro Seite (?page=N),
     // Spalten Name | Rolle | Verdiente Credits | Mitglied seit (leer) | (leer)
     // ---------------------------------------------------------------
@@ -9339,6 +9350,32 @@ details.lwp-da-sec summary{cursor:pointer}
         return rows.sort((a, b) => rank[a.level] - rank[b.level] || (b.perDay || 0) - (a.perDay || 0) || a.name.localeCompare(b.name, 'de'));
     }
     const actCounts = (rows) => rows.reduce((n, r) => { n[r.level]++; return n; }, { ok: 0, warn: 0, unk: 0, bad: 0 });
+    // Geräte-Abgleich (v0.53): Messungen zweier Geräte vereinen – je Kalendertag die späteste, über 60 Tage alt weg.
+    // Namen/Rollen und Mitgliederkreis von der neuesten Messung. Anderer Verband → der Stand mit der neueren Messung.
+    function mergeActivity(a, b, now = Date.now()) {
+        const ok = (s) => s && typeof s === 'object' && s.alliance && Array.isArray(s.snaps) && s.snaps.length ? s : null;
+        const A = ok(a);
+        const B = ok(b);
+        if (!A || !B) return A || B || null;
+        const lastT = (s) => s.snaps[s.snaps.length - 1].t;
+        const [old, neu] = lastT(A) > lastT(B) ? [B, A] : [A, B];
+        if (old.alliance !== neu.alliance) return neu;
+        const byDay = new Map();
+        for (const x of [...old.snaps, ...neu.snaps].sort((p, q) => p.t - q.t)) {
+            if (x && x.c && now - x.t <= ACT_KEEP) byDay.set(new Date(x.t).toDateString(), x);
+        }
+        const snaps = [...byDay.values()];
+        if (!snaps.length) return neu;
+        const cur = snaps[snaps.length - 1].c;
+        const names = {};
+        const roles = {};
+        for (const id of Object.keys(cur)) {
+            names[id] = (neu.names || {})[id] || (old.names || {})[id] || `#${id}`;
+            const r = (neu.roles || {})[id] !== undefined ? neu.roles[id] : (old.roles || {})[id];
+            if (r !== undefined) roles[id] = r;
+        }
+        return { alliance: neu.alliance, names, roles, snaps };
+    }
 
     // ---- Anzeige und Laden ----
     // Alle Seiten der Mitgliederliste lesen (nacheinander, kurze Pause, höchstens 30 Seiten)
@@ -9360,6 +9397,7 @@ details.lwp-da-sec summary{cursor:pointer}
         if (!members.length) throw new Error('Mitgliederliste leer');
         const state = actAddSnapshot(GM_getValue(ACT_KEY, null), info.id, members);
         GM_setValue(ACT_KEY, state);
+        scheduleSync(); // neue Messung an die anderen Geräte
         return { state, online: new Set((info.users || []).filter((u) => u.online).map((u) => String(u.id))) };
     }
     // Hauptseite: einmal am Tag still weitermessen, aber nur wenn die Übersicht schon benutzt wird
@@ -9389,7 +9427,7 @@ details.lwp-da-sec summary{cursor:pointer}
             const tr = rows.map((r) => `<tr><td>${SYM[r.level]}</td><td><a href="/profile/${esc(r.id)}">${esc(r.name)}</a>${online && online.has(r.id) ? ' <span title="gerade online">🟢</span>' : ''}</td>
                 <td style="color:#666">${esc(r.role)}</td><td style="text-align:right">${r.perDay === null ? esc(r.why || '') : `${fmt(r.perDay)}/Tag`}</td><td style="color:#666">${r.days ? `über ${String(r.days).replace('.', ',')} Tage` : ''}</td></tr>`).join('');
             out.innerHTML = `<p style="margin:8px 0 4px"><b>${SYM.ok} ${n.ok} aktiv · ${SYM.warn} ${n.warn} wenig · ${SYM.bad} ${n.bad} inaktiv · ${SYM.unk} ${n.unk} unklar</b>
-                <span style="color:#666">– gemessen seit ${esc(since)}, ${state.snaps.length} Messung(en) auf diesem Gerät</span></p>
+                <span style="color:#666">– gemessen seit ${esc(since)}, ${state.snaps.length} Messung(en)${syncCfg().token ? ' (alle Geräte)' : ' auf diesem Gerät'}</span></p>
                 <p style="margin:0 0 6px;color:#666">Credits/Tag = verdiente Credits seit der Vergleichsmessung. ${SYM.warn} = unter 10 % eines mittleren Aktiven.</p>
                 <button type="button" class="btn btn-default btn-xs" data-act="copy">📋 Namen der Aktiven kopieren (${n.ok + n.warn})</button>
                 <table class="table table-condensed" style="margin-top:6px"><thead><tr><th></th><th>Name</th><th>Rolle</th><th style="text-align:right">Credits</th><th></th></tr></thead><tbody>${tr}</tbody></table>`;
