@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.51.0
+// @version      0.51.1
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -8621,8 +8621,10 @@ details.lwp-da-sec summary{cursor:pointer}
     // - Danach öffnet das Script das nächste Fahrzeug mit Status 5. Gibt es keins mehr, bleibt alles, wie das Spiel es zeigt.
     // - Kopfleiste: 🚑 n = Fahrzeuge mit Sprechwunsch, Klick öffnet den ersten
     // Das Ziel wählst immer du. Das Script öffnet nur Seiten /vehicles/<id> (reines Seitenöffnen, keine Spielaktion).
-    // Im Spiel geprüft 23.12.2026: Einen „nächster Sprechwunsch“-Knopf gibt es im Spiel nicht (kam von LSSM);
-    // Ziel-Links sind a#btn_approach_<Krankenhaus> mit href /vehicles/<id>/patient/<id>.
+    // Im Spiel geprüft 23.12.2026: Ziel-Links sind a#btn_approach_<Krankenhaus> mit href /vehicles/<id>/patient/<id> (auch Boote/
+    // Übergabepunkte). Danach lädt das Spiel die Ergebnisseite /vehicles/<id>/patient/<id> („Patient wird transportiert“) mit
+    // „Zum nächsten Fahrzeug im Status 5“. v0.51.1: Gesprungen wird NUR von dieser Ergebnisseite – die alte Seite sprang nach
+    // 2,5 s selbst und brach bei langsamer Antwort das „Anfahren“ ab (Kette lief bei 5 Fahrzeugen nur 1×).
     // ---------------------------------------------------------------
     const SW_SAFE_HREF = /^\/vehicles\/\d+\/?$/;
     const SW_KEY = 'lwp_sw_chain';
@@ -8641,6 +8643,20 @@ details.lwp-da-sec summary{cursor:pointer}
         const ids = (list || []).filter((v) => v && Number(v.fms_real) === 5 && !skip.has(String(v.id))).map((v) => Number(v.id)).sort((x, y) => x - y);
         return ids.length ? ids[0] : null;
     }
+
+    // Spiel-Knopf „Zum nächsten Fahrzeug im Status 5“ auf der Ergebnisseite: nur nutzen, wenn er auf eine Fahrzeugseite
+    // zeigt und nicht auf ein schon erledigtes Fahrzeug (rein, testbar). links: [{ href, text }]
+    function sprechGameNext(links, done) {
+        const skip = new Set((done || []).map(String));
+        for (const l of links || []) {
+            if (!/nächsten Fahrzeug/i.test(l.text || '')) continue;
+            const m = String(l.href || '').match(/^\/vehicles\/(\d+)\/?$/);
+            if (m && !skip.has(m[1])) return `/vehicles/${m[1]}`;
+        }
+        return null;
+    }
+    // Ist diese Seite die Ergebnisseite nach einer Zielwahl? (rein, testbar)
+    const sprechIsResultPage = (path) => /^\/vehicles\/\d+\/(patient|gefangener)\/\d+\/?$/.test(String(path || ''));
 
     // Kettenzustand nach deiner Zielwahl (rein, testbar)
     function sprechMark(chain, vehicleId, now = Date.now()) {
@@ -8665,10 +8681,14 @@ details.lwp-da-sec summary{cursor:pointer}
     // Ist ein LSSM-Modul noch an? Dann macht der Wachenplaner es nicht doppelt. (liest nur; legt keine Datenbank an)
     // Nur wenn LSSM auch wirklich läuft: Ist LSSM in Tampermonkey aus, bleibt seine Modulliste trotzdem im Browser
     // gespeichert (im Spiel gefunden 22.12.2026) – dann zählt sie nicht.
-    async function lssmRunning(win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window, waitMs = 5000) {
-        for (let t = 0; t <= waitMs; t += 300) {
-            if (win.lssmv4) return true;
-            if (t < waitMs) await new Promise((r) => setTimeout(r, 300));
+    // Warten, ob LSSM noch startet: 5 s nur, wenn LSSM in den letzten 7 Tagen lief. Sonst gar nicht – der Wachenplaner
+    // hat eigene Listen; ausgeschaltetes LSSM mit gespeicherter Modulliste bremste sonst JEDE Seite um 5 s (23.12.2026, v0.51.1).
+    const LSSM_SEEN_KEY = 'lwp_lssm_seen';
+    const lssmWaitFor = (seenTs, now = Date.now()) => (seenTs && now - seenTs < 7 * 86400000 ? 5000 : 0);
+    async function lssmRunning(win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window, waitMs = lssmWaitFor(GM_getValue(LSSM_SEEN_KEY, 0))) {
+        for (let t = 0; t <= waitMs; t += 200) {
+            if (win.lssmv4) { GM_setValue(LSSM_SEEN_KEY, Date.now()); return true; }
+            if (t < waitMs) await new Promise((r) => setTimeout(r, 200));
         }
         return false;
     }
@@ -8676,6 +8696,8 @@ details.lwp-da-sec summary{cursor:pointer}
     function lssmActiveModules() {
         if (!lssmModulesP) {
             lssmModulesP = (async () => {
+                // LSSM läuft nicht und lief lange nicht → seine gespeicherte Liste gar nicht erst lesen
+                if (!lssmWaitFor(GM_getValue(LSSM_SEEN_KEY, 0)) && !(await lssmRunning())) return [];
                 if (!indexedDB.databases) return [];
                 const dbs = await indexedDB.databases();
                 if (!dbs.some((d) => d.name === 'lssmv4')) return [];
@@ -8692,6 +8714,7 @@ details.lwp-da-sec summary{cursor:pointer}
     const lssmModuleActive = async (name) => (await lssmActiveModules()).includes(name);
 
     async function initSprechwunsch() {
+        const result = sprechIsResultPage(location.pathname);
         if (await lssmModuleActive('enhancedTransportRequests')) return;
         const read = () => { try { return JSON.parse(sessionStorage.getItem(SW_KEY) || 'null'); } catch (e) { return null; } };
         const write = (c) => sessionStorage.setItem(SW_KEY, JSON.stringify(c));
@@ -8699,10 +8722,14 @@ details.lwp-da-sec summary{cursor:pointer}
             const r = sprechConsume(read());
             if (!r.go) return;
             write(r.chain);
-            const list = await gameList('/api/vehicles', { fresh: true }).catch(() => null);
-            const next = sprechNext(list, r.chain.done);
-            if (!next) return; // keiner mehr: Spielseite bleibt, wie sie ist
-            const href = `/vehicles/${next}`;
+            // Schnell: Spiel-Knopf der Ergebnisseite; sonst die (große) Fahrzeugliste fragen
+            let href = sprechGameNext([...document.querySelectorAll('a[href]')].map((a) => ({ href: a.getAttribute('href'), text: a.textContent })), r.chain.done);
+            if (!href) {
+                const list = await gameList('/api/vehicles', { fresh: true }).catch(() => null);
+                const next = sprechNext(list, r.chain.done);
+                if (!next) return; // keiner mehr: Spielseite bleibt, wie sie ist
+                href = `/vehicles/${next}`;
+            }
             if (!SW_SAFE_HREF.test(href) || !sprechLoopGuard(href)) return;
             location.href = href;
         };
@@ -8712,12 +8739,11 @@ details.lwp-da-sec summary{cursor:pointer}
             document.addEventListener('click', (e) => {
                 const a = e.target.closest && e.target.closest('a[href]');
                 if (!a || !sprechIsTargetLink(a.getAttribute('href'), vm[1])) return;
-                write(sprechMark(read(), vm[1]));
-                setTimeout(() => jump().catch(() => null), 2500); // falls das Spiel ohne Seitenwechsel bleibt
+                write(sprechMark(read(), vm[1])); // kein eigener Sprung hier: das Spiel lädt gleich die Ergebnisseite
             }, true);
         }
-        // Seite nach deiner Zielwahl (egal wohin das Spiel weiterleitet): zum nächsten Sprechwunsch
-        jump().catch(() => null);
+        // Ergebnisseite nach deiner Zielwahl: sofort zum nächsten Sprechwunsch
+        if (result) jump().catch(() => null);
     }
 
     // --- Kopfleiste: 🚑 Zähler -------------------------------------------------
