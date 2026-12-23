@@ -1,12 +1,13 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.49.5
+// @version      0.50.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
 // @match        https://www.leitstellenspiel.de/vehicles/*
 // @match        https://www.leitstellenspiel.de/missions/*
+// @match        https://www.leitstellenspiel.de/verband/mitglieder/*
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
@@ -42,7 +43,8 @@
     const missionMatch = location.pathname.match(/^\/missions\/(\d+)\/?$/);
     // Sprechwunsch-Kette: Fahrzeugseite und Seite nach der Zielwahl (fehlte bis v0.49.3 → Kette lief nie, im Spiel gefunden 23.12.2026)
     const IS_SW_PAGE = /^\/vehicles\/\d+(\/(patient|gefangener)\/\d+)?\/?$/.test(location.pathname);
-    if (!match && !IS_MAIN && !IS_VEHICLE_FORM && !assignMatch && !BUY_HASH && !LEVEL_HASH && !missionMatch && !IS_SW_PAGE) return;
+    const IS_ALLIANCE_MEMBERS = /^\/verband\/mitglieder(\/\d+)?\/?$/.test(location.pathname);
+    if (!match && !IS_MAIN && !IS_VEHICLE_FORM && !assignMatch && !BUY_HASH && !LEVEL_HASH && !missionMatch && !IS_SW_PAGE && !IS_ALLIANCE_MEMBERS) return;
     const BUILDING_ID = match ? match[1] : null;
 
     // Link zur Kaufseite, der den gewünschten Fahrzeugtyp mitgibt (erster Typ = Vorschlag, weitere = Alternativen)
@@ -9219,16 +9221,154 @@ details.lwp-da-sec summary{cursor:pointer}
             }
         }).observe(document.body, { childList: true, subtree: true });
     }
+    // ---------------------------------------------------------------
+    // Verbands-Aktivität (für Admins) – nur lesen, nur auf diesem Gerät gespeichert
+    // Das Spiel zeigt pro Mitglied nur „Verdiente Credits“ (Gesamtsumme) und „online ja/nein“, kein „zuletzt online“.
+    // Deshalb: einmal am Tag die Mitgliederliste lesen und die Credits merken. Wer seitdem verdient hat, spielt.
+    // - Mitgliederseite /verband/mitglieder/<id>: Knopf „📊 Aktivität“ mit Zählern und Tabelle (Credits/Tag), Namen kopieren
+    // - Hauptseite: misst danach selbst einmal am Tag weiter (nur wenn die Übersicht schon einmal geöffnet wurde)
+    // - Nicht im Geräte-Abgleich (Gist) und nicht im Export: Daten anderer Spieler bleiben hier
+    // Im Spiel geprüft 23.12.2026: /api/allianceinfo → id, users[{id,name,roles,online}]; Mitgliederseite 20 pro Seite (?page=N),
+    // Spalten Name | Rolle | Verdiente Credits | Mitglied seit (leer) | (leer)
+    // ---------------------------------------------------------------
+    const ACT_KEY = 'lwp_alliance_activity'; // { alliance, names: {id: name}, roles: {id: rolle}, snaps: [{ t, c: {id: credits} }] }
+    const ACT_KEEP = 60 * 86400000;
+    const ACT_SAME = 20 * 3600000;   // jüngere Messung wird ersetzt (eine pro Tag)
+    const ACT_WEEK = 3 * 86400000;   // Vergleich bevorzugt mit einer Messung, die mind. 3 Tage alt ist
+    const actDecode = (s) => String(s).replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+    // Eine Seite der Mitgliederliste → [{ id, name, role, credits }] (ohne DOM, damit auch im Test lesbar)
+    function actParseMembers(html) {
+        const body = String(html).split(/<tbody[^>]*>/i).slice(1).join('');
+        const out = [];
+        for (const tr of body.split(/<tr[\s>]/i).slice(1)) {
+            const cells = [...tr.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map((x) => x[1]);
+            const link = cells[0] && cells[0].match(/<a[^>]*href="\/profile\/(\d+)"[^>]*>([\s\S]*?)<\/a>/i);
+            if (!link || cells.length < 3) continue;
+            out.push({ id: link[1], name: actDecode(link[2]), role: actDecode(cells[1]), credits: Number(actDecode(cells[2]).replace(/\D/g, '')) || 0 });
+        }
+        return out;
+    }
+    // Neue Messung dazu (ersetzt eine von heute), alte über 60 Tage weg, anderer Verband → neu anfangen
+    function actAddSnapshot(state, alliance, members, now = Date.now()) {
+        const s = state && state.alliance === alliance ? { ...state, names: { ...state.names }, roles: { ...(state.roles || {}) }, snaps: [...state.snaps] } : { alliance, names: {}, roles: {}, snaps: [] };
+        const c = {};
+        for (const m of members) { c[m.id] = m.credits; s.names[m.id] = m.name; if (m.role !== undefined) s.roles[m.id] = m.role; }
+        for (const id of Object.keys(s.names)) if (!(id in c)) { delete s.names[id]; delete s.roles[id]; } // ausgetreten
+        const last = s.snaps[s.snaps.length - 1];
+        if (last && now - last.t < ACT_SAME) s.snaps.pop();
+        s.snaps.push({ t: now, c });
+        s.snaps = s.snaps.filter((x) => now - x.t <= ACT_KEEP);
+        return s;
+    }
+    const actDue = (state, now = Date.now()) => !state || !state.snaps.length || now - state.snaps[state.snaps.length - 1].t >= ACT_SAME;
+    // Einstufen: ✅ verdient, ⚠️ sehr wenig (unter 10 % des mittleren Aktiven), 🛑 nichts verdient, ❔ neu / noch kein Vergleich
+    function actClassify(state, now = Date.now()) {
+        if (!state || !state.snaps.length) return [];
+        const cur = state.snaps[state.snaps.length - 1];
+        const older = state.snaps.slice(0, -1);
+        const ref = [...older].reverse().find((x) => cur.t - x.t >= ACT_WEEK) || older.find((x) => cur.t - x.t >= ACT_SAME) || null;
+        const rows = Object.keys(cur.c).map((id) => {
+            const r = { id, name: state.names[id] || `#${id}`, role: (state.roles || {})[id] || '', credits: cur.c[id], level: 'unk', perDay: null, days: null };
+            if (!ref) { r.why = 'Vergleich ab morgen'; return r; }
+            if (!(id in ref.c)) { r.why = 'neu im Verband'; return r; }
+            r.days = Math.round((cur.t - ref.t) / 86400000 * 10) / 10;
+            r.perDay = Math.max(0, cur.c[id] - ref.c[id]) / ((cur.t - ref.t) / 86400000);
+            r.level = r.perDay > 0 ? 'ok' : 'bad';
+            return r;
+        });
+        const pos = rows.filter((r) => r.perDay > 0).map((r) => r.perDay).sort((a, b) => a - b);
+        const median = pos.length ? pos[Math.floor(pos.length / 2)] : 0;
+        for (const r of rows) if (r.level === 'ok' && r.perDay < median * 0.1) r.level = 'warn';
+        const rank = { ok: 0, warn: 1, unk: 2, bad: 3 };
+        return rows.sort((a, b) => rank[a.level] - rank[b.level] || (b.perDay || 0) - (a.perDay || 0) || a.name.localeCompare(b.name, 'de'));
+    }
+    const actCounts = (rows) => rows.reduce((n, r) => { n[r.level]++; return n; }, { ok: 0, warn: 0, unk: 0, bad: 0 });
+
+    // ---- Anzeige und Laden ----
+    // Alle Seiten der Mitgliederliste lesen (nacheinander, kurze Pause, höchstens 30 Seiten)
+    async function actFetchMembers(alliance) {
+        const all = new Map();
+        for (let p = 1; p <= 30; p++) {
+            const html = await fetch(`/verband/mitglieder/${alliance}?page=${p}`, { credentials: 'include' }).then((r) => r.text());
+            const got = actParseMembers(html).filter((m) => !all.has(m.id));
+            if (!got.length) break;
+            for (const m of got) all.set(m.id, m);
+            await new Promise((r) => setTimeout(r, 400));
+        }
+        return [...all.values()];
+    }
+    async function actMeasure() {
+        const info = await fetch('/api/allianceinfo', { credentials: 'include' }).then((r) => r.json());
+        if (!info || !info.id) throw new Error('Kein Verband');
+        const members = await actFetchMembers(info.id);
+        if (!members.length) throw new Error('Mitgliederliste leer');
+        const state = actAddSnapshot(GM_getValue(ACT_KEY, null), info.id, members);
+        GM_setValue(ACT_KEY, state);
+        return { state, online: new Set((info.users || []).filter((u) => u.online).map((u) => String(u.id))) };
+    }
+    // Hauptseite: einmal am Tag still weitermessen, aber nur wenn die Übersicht schon benutzt wird
+    function initAllianceActivityAuto() {
+        const st = GM_getValue(ACT_KEY, null);
+        if (!st || !actDue(st)) return;
+        setTimeout(() => actMeasure().catch(() => null), 30000);
+    }
+    function initAllianceActivity() {
+        const table = document.querySelector('table');
+        if (!table || document.getElementById('lwp-act')) return;
+        const box = document.createElement('div');
+        box.id = 'lwp-act';
+        box.style.cssText = 'margin:8px 0;padding:8px;border:1px solid #ccc;border-radius:4px;font-size:13px';
+        box.innerHTML = `<button type="button" class="btn btn-default btn-sm" data-act="go">📊 Aktivität messen</button>
+            <span class="lwp-act-msg" style="margin-left:8px;color:#666"></span><div class="lwp-act-out"></div>`;
+        table.insertAdjacentElement('beforebegin', box);
+        const msg = box.querySelector('.lwp-act-msg');
+        const out = box.querySelector('.lwp-act-out');
+        const fmt = (n) => Math.round(n).toLocaleString('de-DE');
+        let rows = [];
+        const render = (state, online) => {
+            rows = actClassify(state);
+            const n = actCounts(rows);
+            const first = state.snaps[0];
+            const since = first ? new Date(first.t).toLocaleDateString('de-DE') : '–';
+            const tr = rows.map((r) => `<tr><td>${SYM[r.level]}</td><td><a href="/profile/${esc(r.id)}">${esc(r.name)}</a>${online && online.has(r.id) ? ' <span title="gerade online">🟢</span>' : ''}</td>
+                <td style="color:#666">${esc(r.role)}</td><td style="text-align:right">${r.perDay === null ? esc(r.why || '') : `${fmt(r.perDay)}/Tag`}</td><td style="color:#666">${r.days ? `über ${String(r.days).replace('.', ',')} Tage` : ''}</td></tr>`).join('');
+            out.innerHTML = `<p style="margin:8px 0 4px"><b>${SYM.ok} ${n.ok} aktiv · ${SYM.warn} ${n.warn} wenig · ${SYM.bad} ${n.bad} inaktiv · ${SYM.unk} ${n.unk} unklar</b>
+                <span style="color:#666">– gemessen seit ${esc(since)}, ${state.snaps.length} Messung(en) auf diesem Gerät</span></p>
+                <p style="margin:0 0 6px;color:#666">Credits/Tag = verdiente Credits seit der Vergleichsmessung. ${SYM.warn} = unter 10 % eines mittleren Aktiven.</p>
+                <button type="button" class="btn btn-default btn-xs" data-act="copy">📋 Namen der Aktiven kopieren (${n.ok + n.warn})</button>
+                <table class="table table-condensed" style="margin-top:6px"><thead><tr><th></th><th>Name</th><th>Rolle</th><th style="text-align:right">Credits</th><th></th></tr></thead><tbody>${tr}</tbody></table>`;
+        };
+        const saved = GM_getValue(ACT_KEY, null);
+        if (saved && saved.snaps && saved.snaps.length) render(saved, null);
+        box.addEventListener('click', async (e) => {
+            const b = e.target.closest('button[data-act]');
+            if (!b || b.disabled) return;
+            if (b.dataset.act === 'copy') {
+                const names = rows.filter((r) => r.level === 'ok' || r.level === 'warn').map((r) => r.name).join(', ');
+                try { await navigator.clipboard.writeText(names); msg.textContent = `${SYM.ok} kopiert`; } catch (err) { msg.textContent = `${SYM.bad} Kopieren ging nicht`; }
+                return;
+            }
+            b.disabled = true;
+            msg.textContent = `${SYM.wip} lese Mitgliederliste …`;
+            try {
+                const { state, online } = await actMeasure();
+                render(state, online);
+                msg.textContent = `${SYM.ok} ${Object.keys(state.snaps[state.snaps.length - 1].c).length} Mitglieder gelesen`;
+            } catch (err) { msg.textContent = `${SYM.bad} ${err.message || 'Fehler beim Lesen'}`; }
+            b.disabled = false;
+        });
+    }
     // Abgleich zwischen Geräten (nur mit Schlüssel): Hauptseite im Hintergrund (und alle 10 Min. fürs Einsatz-Protokoll), Wachenseite kurz abwarten (max. 4 s),
     // damit der Plan-Editor nicht mit einem veralteten Plan startet
     const syncFirst = (fn) => Promise.race([syncNow().catch(() => null), new Promise((r) => setTimeout(r, 4000))]).then(fn, fn);
     if (!IS_MAIN || window.top !== window.self) initSprechwunsch().catch(() => null);
-    if (IS_MAIN) { addMenuEntry(); initCreditsInfo(); initSprechCounter(); initCallList().catch(() => null); initBuildingFilter().catch(() => null); initChatExtras().catch(() => null); initNewBuildingMemory().catch(() => null); initStartNotice(); initMissionSeen(); initBuildSpacing(); syncNow().catch(() => null); setInterval(() => syncNow().catch(() => null), 10 * 60 * 1000); }
+    if (IS_MAIN) { addMenuEntry(); initCreditsInfo(); initSprechCounter(); initCallList().catch(() => null); initBuildingFilter().catch(() => null); initChatExtras().catch(() => null); initNewBuildingMemory().catch(() => null); initStartNotice(); initMissionSeen(); initBuildSpacing(); initAllianceActivityAuto(); syncNow().catch(() => null); setInterval(() => syncNow().catch(() => null), 10 * 60 * 1000); }
     else if (LEVEL_HASH) initLevel();
     else if (BUY_HASH) initBuy();
     else if (assignMatch) initAssign();
     else if (missionMatch) { initMission(); initMissionExtras().catch(() => null); }
     else if (IS_VEHICLE_FORM) prefillVehicleForm();
+    else if (IS_ALLIANCE_MEMBERS) initAllianceActivity();
     else if (IS_SW_PAGE) { /* Fahrzeugseite: nur die Sprechwunsch-Kette (oben) */ }
     else syncFirst(init);
 })();
