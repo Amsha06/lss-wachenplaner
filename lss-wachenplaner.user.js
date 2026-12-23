@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.49.4
+// @version      0.49.5
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -8899,7 +8899,14 @@ details.lwp-da-sec summary{cursor:pointer}
             body.lwp-compact .missionSideBarEntry [id^="mission_missing_"],body.lwp-compact .missionSideBarEntry [id^="mission_patients_"],
             body.lwp-compact .missionSideBarEntry [id^="mission_patient_summary_"],body.lwp-compact .missionSideBarEntry [id^="mission_prisoners_"],
             body.lwp-compact .missionSideBarEntry [id^="mission_pump_progress_"],body.lwp-compact .missionSideBarEntry [id^="mission_bar_outer_"]{display:none!important}
-            body.lwp-compact .missionSideBarEntry .lwp-cl{font-size:12px;color:inherit;font-weight:bold}`;
+            body.lwp-compact .missionSideBarEntry .lwp-cl{font-size:12px;color:inherit;font-weight:bold}
+            body.lwp-compact .missionSideBarEntry .panel{position:relative}
+            body.lwp-compact .missionSideBarEntry .panel-heading{padding-left:32px;min-height:28px}
+            body.lwp-compact .missionSideBarEntry .panel-body{padding:0;border:0}
+            body.lwp-compact .missionSideBarEntry .panel-body>.row{margin:0}
+            body.lwp-compact .missionSideBarEntry .panel-body .col-xs-1{position:absolute;left:6px;top:0;height:28px;width:auto;padding:0;display:flex;align-items:center}
+            body.lwp-compact .missionSideBarEntry .mission_vehicle_state{height:20px!important;width:auto!important}`;
+            // Kompakt: Einsatzsymbol nur per CSS links neben „Alarm“ – Element bleibt an seinem Platz, das Spiel färbt es weiter über die ID um
         document.head.appendChild(style);
 
         const bar = document.createElement('div');
