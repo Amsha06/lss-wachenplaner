@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.49.3
+// @version      0.49.4
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -40,7 +40,9 @@
     const LEVEL_HASH = expandMatch ? location.hash.match(/^#lwp-level=(\d+)/) : null;
     // Einsatzfenster: AAO-Vorschlag anzeigen (v0.25, nur Hinweis)
     const missionMatch = location.pathname.match(/^\/missions\/(\d+)\/?$/);
-    if (!match && !IS_MAIN && !IS_VEHICLE_FORM && !assignMatch && !BUY_HASH && !LEVEL_HASH && !missionMatch) return;
+    // Sprechwunsch-Kette: Fahrzeugseite und Seite nach der Zielwahl (fehlte bis v0.49.3 → Kette lief nie, im Spiel gefunden 23.12.2026)
+    const IS_SW_PAGE = /^\/vehicles\/\d+(\/(patient|gefangener)\/\d+)?\/?$/.test(location.pathname);
+    if (!match && !IS_MAIN && !IS_VEHICLE_FORM && !assignMatch && !BUY_HASH && !LEVEL_HASH && !missionMatch && !IS_SW_PAGE) return;
     const BUILDING_ID = match ? match[1] : null;
 
     // Link zur Kaufseite, der den gewünschten Fahrzeugtyp mitgibt (erster Typ = Vorschlag, weitere = Alternativen)
@@ -8610,29 +8612,41 @@ details.lwp-da-sec summary{cursor:pointer}
     }
     // ---------------------------------------------------------------
     // Sprechwünsche (Ersatz für LSSM „enhancedTransportRequests“), vom Nutzer freigegeben am 22.12.2026
-    // - Einsatzfenster: öffnet den ersten Sprechwunsch (Fahrzeug mit Status 5)
-    // - Nach deiner Zielwahl: weiter zum nächsten Sprechwunsch, nach dem letzten zurück zum Einsatz
+    // - Du öffnest ein Fahrzeug mit Sprechwunsch (🚑 in der Kopfleiste oder ganz normal) und wählst das Ziel
+    //   („Anfahren“ beim Krankenhaus bzw. die Zelle).
+    // - Danach öffnet das Script das nächste Fahrzeug mit Status 5. Gibt es keins mehr, bleibt alles, wie das Spiel es zeigt.
     // - Kopfleiste: 🚑 n = Fahrzeuge mit Sprechwunsch, Klick öffnet den ersten
-    // Das Ziel (Krankenhaus/Zelle) wählst immer du. Das Script folgt nur Links auf
-    // /vehicles/<id> bzw. /missions/<id> (reines Seitenöffnen, keine Spielaktion).
+    // Das Ziel wählst immer du. Das Script öffnet nur Seiten /vehicles/<id> (reines Seitenöffnen, keine Spielaktion).
+    // Im Spiel geprüft 23.12.2026: Einen „nächster Sprechwunsch“-Knopf gibt es im Spiel nicht (kam von LSSM);
+    // Ziel-Links sind a#btn_approach_<Krankenhaus> mit href /vehicles/<id>/patient/<id>.
     // ---------------------------------------------------------------
-    const SW_SAFE_HREF = /^\/(vehicles|missions)\/\d+\/?$/;
+    const SW_SAFE_HREF = /^\/vehicles\/\d+\/?$/;
+    const SW_KEY = 'lwp_sw_chain';
+    const SW_FRESH = 60 * 1000;      // so lange nach deiner Zielwahl darf gesprungen werden
+    const SW_IDLE = 10 * 60 * 1000;  // danach beginnt eine neue Kette (Liste „erledigt“ leer)
 
-    // Wohin soll die Kette springen? (rein, testbar) path = location.pathname, href(sel) = href des ersten Treffers oder null
-    // → { href, why } | { close: true, why } | null
-    function sprechTarget(path, href) {
-        const safe = (h, why) => (h && SW_SAFE_HREF.test(h) ? { href: h, why } : null);
-        if (/^\/missions\/\d+\/?$/.test(path)) {
-            return safe(href('.alert.alert-danger:not(.alert-missing-vehicles) a.btn.btn-success[href^="/vehicles/"]'), 'erster Sprechwunsch');
-        }
-        const veh = path.match(/^\/vehicles\/\d+(\/(patient|gefangener)\/\d+)?\/?$/);
-        if (!veh) return null;
-        const nextH = href('#next-vehicle-fms-5');
-        if (nextH) return safe(nextH, 'nächster Sprechwunsch'); // unbekannte Linkform → lieber stehen bleiben
-        if (!veh[1]) return null; // Fahrzeugseite ohne „nächster“: hier wählst du gerade das Ziel → nichts tun
-        const backH = href('a.btn.btn-success[href^="/missions/"]');
-        if (backH) return safe(backH, 'zurück zum Einsatz');
-        return { close: true, why: 'fertig' };
+    // Ist dieser Link eine Zielwahl für genau dieses Fahrzeug? (rein, testbar)
+    function sprechIsTargetLink(href, vehicleId) {
+        const m = String(href || '').match(/^\/vehicles\/(\d+)\/(patient|gefangener)\/\d+/);
+        return !!m && String(m[1]) === String(vehicleId);
+    }
+
+    // Nächstes Fahrzeug mit Sprechwunsch: Status 5, noch nicht in dieser Kette erledigt, kleinste ID zuerst (rein, testbar)
+    function sprechNext(list, done) {
+        const skip = new Set((done || []).map(String));
+        const ids = (list || []).filter((v) => v && Number(v.fms_real) === 5 && !skip.has(String(v.id))).map((v) => Number(v.id)).sort((x, y) => x - y);
+        return ids.length ? ids[0] : null;
+    }
+
+    // Kettenzustand nach deiner Zielwahl (rein, testbar)
+    function sprechMark(chain, vehicleId, now = Date.now()) {
+        const old = chain && now - (chain.ts || 0) < SW_IDLE ? chain.done || [] : [];
+        return { done: [...new Set([...old.map(String), String(vehicleId)])], pending: true, ts: now };
+    }
+    // Soll diese Seite weiterspringen? → Zustand danach + ob gesprungen werden soll (rein, testbar)
+    function sprechConsume(chain, now = Date.now()) {
+        if (!chain || !chain.pending || now - (chain.ts || 0) > SW_FRESH) return { go: false, chain };
+        return { go: true, chain: { ...chain, pending: false } };
     }
 
     // Schutz gegen Endlosschleifen: derselbe Sprung zweimal binnen 3 s → anhalten
@@ -8674,15 +8688,32 @@ details.lwp-da-sec summary{cursor:pointer}
     const lssmModuleActive = async (name) => (await lssmActiveModules()).includes(name);
 
     async function initSprechwunsch() {
-        const t = sprechTarget(location.pathname, (sel) => { const a = document.querySelector(sel); return a ? a.getAttribute('href') : null; });
-        if (!t || await lssmModuleActive('enhancedTransportRequests')) return;
-        if (t.close) {
-            const w = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
-            if (w !== w.parent && typeof w.tellParent === 'function') w.tellParent('lightboxClose();');
-            return;
+        if (await lssmModuleActive('enhancedTransportRequests')) return;
+        const read = () => { try { return JSON.parse(sessionStorage.getItem(SW_KEY) || 'null'); } catch (e) { return null; } };
+        const write = (c) => sessionStorage.setItem(SW_KEY, JSON.stringify(c));
+        const jump = async () => {
+            const r = sprechConsume(read());
+            if (!r.go) return;
+            write(r.chain);
+            const list = await gameList('/api/vehicles', { fresh: true }).catch(() => null);
+            const next = sprechNext(list, r.chain.done);
+            if (!next) return; // keiner mehr: Spielseite bleibt, wie sie ist
+            const href = `/vehicles/${next}`;
+            if (!SW_SAFE_HREF.test(href) || !sprechLoopGuard(href)) return;
+            location.href = href;
+        };
+        // Fahrzeugseite: deine Zielwahl merken
+        const vm = location.pathname.match(/^\/vehicles\/(\d+)\/?$/);
+        if (vm) {
+            document.addEventListener('click', (e) => {
+                const a = e.target.closest && e.target.closest('a[href]');
+                if (!a || !sprechIsTargetLink(a.getAttribute('href'), vm[1])) return;
+                write(sprechMark(read(), vm[1]));
+                setTimeout(() => jump().catch(() => null), 2500); // falls das Spiel ohne Seitenwechsel bleibt
+            }, true);
         }
-        if (!sprechLoopGuard(t.href)) return;
-        location.href = t.href;
+        // Seite nach deiner Zielwahl (egal wohin das Spiel weiterleitet): zum nächsten Sprechwunsch
+        jump().catch(() => null);
     }
 
     // --- Kopfleiste: 🚑 Zähler -------------------------------------------------
@@ -9184,12 +9215,13 @@ details.lwp-da-sec summary{cursor:pointer}
     // Abgleich zwischen Geräten (nur mit Schlüssel): Hauptseite im Hintergrund (und alle 10 Min. fürs Einsatz-Protokoll), Wachenseite kurz abwarten (max. 4 s),
     // damit der Plan-Editor nicht mit einem veralteten Plan startet
     const syncFirst = (fn) => Promise.race([syncNow().catch(() => null), new Promise((r) => setTimeout(r, 4000))]).then(fn, fn);
-    if (!IS_MAIN) initSprechwunsch().catch(() => null);
+    if (!IS_MAIN || window.top !== window.self) initSprechwunsch().catch(() => null);
     if (IS_MAIN) { addMenuEntry(); initCreditsInfo(); initSprechCounter(); initCallList().catch(() => null); initBuildingFilter().catch(() => null); initChatExtras().catch(() => null); initNewBuildingMemory().catch(() => null); initStartNotice(); initMissionSeen(); initBuildSpacing(); syncNow().catch(() => null); setInterval(() => syncNow().catch(() => null), 10 * 60 * 1000); }
     else if (LEVEL_HASH) initLevel();
     else if (BUY_HASH) initBuy();
     else if (assignMatch) initAssign();
     else if (missionMatch) { initMission(); initMissionExtras().catch(() => null); }
     else if (IS_VEHICLE_FORM) prefillVehicleForm();
+    else if (IS_SW_PAGE) { /* Fahrzeugseite: nur die Sprechwunsch-Kette (oben) */ }
     else syncFirst(init);
 })();
