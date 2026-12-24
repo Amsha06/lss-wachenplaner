@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.55.0
+// @version      0.56.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -9368,6 +9368,19 @@ details.lwp-da-sec summary{cursor:pointer}
         return m && m.cr ? m.cr : 0;
     };
 
+    // Kompakt ohne Adresse (Wunsch 24.12.2026): das Spiel schreibt „Name, <small id=mission_address_N>Straße</small>“ → Komma am Namen weg,
+    // Adresse als Hinweis beim Darüberfahren. Kompakt aus → alles wie vorher.
+    function callCaption(cap, id, compact) {
+        const t = cap.firstChild;
+        const adr = cap.querySelector(`#mission_address_${id}`);
+        if (!t || t.nodeType !== 3 || !adr) return;
+        const name = t.data.replace(/,\s*$/, '');
+        const want = !compact && adr.textContent.trim() ? `${name}, ` : name;
+        if (compact ? t.data !== want : cap.dataset.lwpCap && t.data !== want) t.data = want;
+        if (compact) { cap.dataset.lwpCap = '1'; const tip = adr.textContent.trim(); if (cap.title !== tip) cap.title = tip; }
+        else if (cap.dataset.lwpCap) { delete cap.dataset.lwpCap; cap.removeAttribute('title'); }
+    }
+
     async function initCallList() {
         const root = document.getElementById('missions');
         if (!root || document.getElementById('lwp-calllist') || await lssmModuleActive('extendedCallList')) return;
@@ -9383,7 +9396,8 @@ details.lwp-da-sec summary{cursor:pointer}
             body.lwp-compact .missionSideBarEntry [id^="mission_missing_"],body.lwp-compact .missionSideBarEntry [id^="mission_patients_"],
             body.lwp-compact .missionSideBarEntry [id^="mission_patient_summary_"],body.lwp-compact .missionSideBarEntry [id^="mission_prisoners_"],
             body.lwp-compact .missionSideBarEntry [id^="mission_pump_progress_"],body.lwp-compact .missionSideBarEntry [id^="mission_bar_outer_"]{display:none!important}
-            body.lwp-compact .missionSideBarEntry .lwp-cl{font-size:12px;color:inherit;font-weight:bold}
+            body.lwp-compact .missionSideBarEntry [id^="mission_address_"]{display:none!important}
+            body.lwp-compact .missionSideBarEntry .lwp-cl{font-size:12px;color:inherit;font-weight:bold;float:right;margin:3px 0 0 8px}
             body.lwp-compact .missionSideBarEntry .panel{position:relative}
             body.lwp-compact .missionSideBarEntry .panel-heading{padding-left:32px;min-height:28px}
             body.lwp-compact .missionSideBarEntry .panel-body{padding:0;border:0}
@@ -9413,7 +9427,7 @@ details.lwp-da-sec summary{cursor:pointer}
         const save = () => GM_setValue(CALLLIST_KEY, cfg);
         const applyCompact = () => { document.body.classList.toggle('lwp-compact', cfg.compact); btn.classList.toggle('active', cfg.compact); btn.textContent = cfg.compact ? '▭ Kompakt ✅' : '▭ Kompakt'; };
         applyCompact();
-        btn.addEventListener('click', () => { cfg.compact = !cfg.compact; save(); applyCompact(); });
+        btn.addEventListener('click', () => { cfg.compact = !cfg.compact; save(); applyCompact(); refresh(); });
         sel.addEventListener('change', () => { cfg.sort = sel.value; save(); refresh(); });
         const sig = bar.querySelector('[data-lwp-swsig]');
         const applySig = () => { const on = swSignalCfg().on; sig.textContent = on ? '🔔 Ton' : '🔕 Ton'; sig.classList.toggle('active', on); sig.setAttribute('aria-pressed', String(on)); };
@@ -9446,6 +9460,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 const txt = [hot && `⏰ ${fmtSec(cd)} – es fehlt noch`, cr && `💰 ${cr.toLocaleString('de-DE')}`, eta !== null && `⏱ ~${eta} Min.`, pat && `🩺 ${pat}`, pri && `⛓️ ${pri}`].filter(Boolean).join(' · ');
                 let tag = e.querySelector('.lwp-cl');
                 const cap = e.querySelector(`#mission_caption_${id}`);
+                if (cap) callCaption(cap, id, cfg.compact);
                 if (!tag && cap) { tag = document.createElement('span'); tag.className = 'lwp-cl'; cap.insertAdjacentElement('afterend', tag); }
                 if (tag && tag.textContent !== txt) tag.textContent = txt;
                 // Sortierung nur optisch
@@ -9585,7 +9600,7 @@ details.lwp-da-sec summary{cursor:pointer}
         if (!ul || document.getElementById('lwp-bfilter') || await lssmModuleActive('buildingListFilter')) return;
         let sel = GM_getValue(BFILTER_KEY, []);
         const st = document.createElement('style');
-        st.textContent = '#building_list li.lwp-bf-hidden{display:none!important}';
+        st.textContent = '#building_list li.lwp-bf-hidden{display:none!important} #btn-group-building-select.lwp-bf-game{display:none!important}';
         document.head.appendChild(st);
         const bar = document.createElement('div');
         bar.id = 'lwp-bfilter';
@@ -9611,6 +9626,17 @@ details.lwp-da-sec summary{cursor:pointer}
             draw(); apply();
         });
         draw(); apply();
+        // Kategorien des Spiels ausblenden (Wunsch 24.12.2026: nur eine Leiste). Ist dort etwas abgewählt, bleiben sie sichtbar –
+        // sonst fehlten Wachen in der Liste, ohne dass man sie zurückholen könnte.
+        const game = document.getElementById('btn-group-building-select');
+        if (game) {
+            const hideGame = () => {
+                const all = [...game.querySelectorAll('.building_selection')];
+                game.classList.toggle('lwp-bf-game', all.length > 0 && all.every((b) => b.classList.contains('btn-success')));
+            };
+            hideGame();
+            new MutationObserver((m) => { if (m.some((x) => x.target !== game)) hideGame(); }).observe(game, { attributes: true, attributeFilter: ['class'], subtree: true });
+        }
         // Neue Gebäude (Bau, Nachladen) ebenfalls filtern
         let t = null;
         new MutationObserver(() => { if (!t) t = setTimeout(() => { t = null; apply(); }, 500); }).observe(ul, { childList: true });
