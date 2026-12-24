@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.53.0
+// @version      0.54.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -178,7 +178,7 @@
             return !!api && !(api.lastUpdates && api.lastUpdates[key]);
         } catch (e) { return false; }
     }
-    async function gameList(url, { fresh = false } = {}) {
+    async function gameList(url, { fresh = false, share = false } = {}) {
         const hit = listCache[url];
         if (fresh || !hit || Date.now() - hit.ts > LIST_MAX_AGE) {
             // LSSM lädt beim Seitenaufbau gerade selbst? Kurz warten (max. 10 s) statt dieselbe Liste doppelt zu holen
@@ -196,6 +196,7 @@
             entry.p.catch(() => { if (listCache[url] === entry) delete listCache[url]; });
         }
         const data = await listCache[url].p;
+        if (share) return data; // nur für Leser, die nichts verändern: spart die Kopie (1,5 MB Fahrzeuge)
         return typeof structuredClone === 'function' ? structuredClone(data) : JSON.parse(JSON.stringify(data));
     }
 
@@ -2171,7 +2172,7 @@
 .lwp-modal{top:1%;bottom:1%;overflow:auto}
 .lwp-modal .lwp-scroll{flex:none;overflow:visible}
 }
-.lwp-aao-pick{outline:5px solid #1565c0 !important;outline-offset:2px;box-shadow:0 0 0 2px #fff inset,0 0 10px 2px rgba(21,101,192,.7) !important;position:relative;z-index:1}
+.lwp-aao-pick,.lwp-care-pick{outline:5px solid #1565c0 !important;outline-offset:2px;box-shadow:0 0 0 2px #fff inset,0 0 10px 2px rgba(21,101,192,.7) !important;position:relative;z-index:1}
 .lwp-aao-hint .lwp-line{font-size:13px;border-left-width:5px;padding:6px 10px;box-shadow:0 1px 2px rgba(0,0,0,.08)}
 .lwp-aao-hint .lwp-sym{font-size:18px;line-height:1}
 .lwp-aao-chip{display:inline-block;padding:2px 8px;border-radius:4px;font-weight:700;font-size:13.5px;box-shadow:0 0 0 1px rgba(0,0,0,.25)}
@@ -2183,7 +2184,7 @@
 .lwp-chip[data-lvl]{color:inherit!important;display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:12px;background:rgba(127,127,127,.12);font-size:12.5px;white-space:nowrap}
 .lwp-chip[data-lvl] .lwp-sym{font-size:15px}
 .lwp-chip.is-bad{background:rgba(200,40,40,.14)}.lwp-chip.is-warn,.lwp-chip.is-wip{background:rgba(224,161,0,.18)}.lwp-chip.is-ok{background:rgba(46,139,87,.14)}
-.lwp-aao-mark{display:inline-block;margin-right:4px;padding:0 5px;border-radius:3px;background:#1565c0;color:#fff;font-weight:700;box-shadow:0 0 0 1px #fff}
+.lwp-aao-mark,.lwp-care-mark{display:inline-block;margin-right:4px;padding:0 5px;border-radius:3px;background:#1565c0;color:#fff;font-weight:700;box-shadow:0 0 0 1px #fff}
 /* Reiter Vorlagen: nach Wachentyp gruppiert, Fahrzeuge als Typ-Schilder wie im Spiel */
 .lwp-tplnew{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin:12px 0 4px;padding:9px 10px;background:var(--lwp-soft);border-radius:6px}
 .lwp-tplnew-form{display:flex;flex-wrap:wrap;gap:6px;align-items:center;flex:1 1 420px}
@@ -6100,7 +6101,7 @@ details.lwp-da-sec summary{cursor:pointer}
         drone: { label: 'Drohneneinheit', org: 'fw', classes: ['drone'] },
         energy_supply: { label: 'NEA50', org: 'thw', classes: ['energy_supply'] },
         energy_supply_2: { label: 'NEA200', org: 'thw', classes: ['energy_supply_2'] },
-        water_damage_pump: { label: 'Feuerlöschpumpe', org: 'fw', classes: ['water_damage_pump'] },
+        water_damage_pump: { label: 'Feuerlöschpumpe', org: 'fw', classes: ['water_damage_pump', 'fire', 'lf_only', 'tlf_only', 'hlf_only', 'hlf_or_rw_and_lf'] }, // jedes LF/TLF/HLF hat eine (Katalog pumpType fire)
         pump: { label: 'Schmutzwasserpumpe', org: 'thw', classes: ['pump'] },
         wildfire_equipment: { label: 'GW-Waldbrand', org: 'fw', classes: ['wildfire_equipment'], types: [190] },
         brush_truck: { label: 'TLF-W', org: 'fw', classes: ['brush_truck', 'brush_vehicle'] },
@@ -6143,8 +6144,9 @@ details.lwp-da-sec summary{cursor:pointer}
         wasserwerfer: { label: 'WaWe 10', org: 'pol', classes: ['wasserwerfer'] },
         sek: { label: 'SEK-Fahrzeug', org: 'pol', classes: ['sek_zf', 'sek_mtf'] },
         mek: { label: 'MEK-Fahrzeug', org: 'pol', classes: ['mek_zf', 'mek_mtf'] },
-        // PHeli mit Winde (156) trägt im Spiel nur die Klasse „lift“, nicht „polizeihubschrauber“ (im Spiel geprüft)
-        police_helicopters: { label: 'Polizeihubschrauber', org: 'pol', classes: ['polizeihubschrauber'], types: [61] },
+        // PHeli mit Winde (156) trägt im Spiel nur die Klasse „lift“, nicht „polizeihubschrauber“ (im Spiel geprüft).
+        // AAO-Feld „Beliebiger Polizeihubschrauber“ = [61, 156]: gilt trotzdem als Polizeihubschrauber (sets), nie als Winde
+        police_helicopters: { label: 'Polizeihubschrauber', org: 'pol', classes: ['polizeihubschrauber'], types: [61], sets: ['61,156'] },
         // Einsatz fordert PFERDE, nicht Fahrzeuge: Pferdetransporter klein 2, groß 4, Anh Pferdetransport 2 (Katalog „Transportiert n Pferde“)
         // AAO-Feld police_horse_count („Beliebiger Pferdetransporter“) zählt laut Spiel direkt Pferde
         police_horse: { label: 'Pferde', org: 'pol', classes: ['police_horse_count'], types: [134, 135, 136], per: { 134: 2, 135: 4, 136: 2 } },
@@ -6228,9 +6230,10 @@ details.lwp-da-sec summary{cursor:pointer}
             if (!n) continue;
             const ids = aaoTypeKeyIds(key);
             for (const [r, def] of Object.entries(AAO_REQ)) {
-                const hits = ids.filter((t) => (def.types || []).includes(t)
-                    || (typeClasses[t] || []).some((c) => (def.classes || []).includes(c)));
-                if (hits.length) add(r, n * (def.per ? Math.max(...hits.map((t) => def.per[t] || 1)) : 1));
+                // „[61, 156]“ = einer von beiden, welcher entscheidet das Spiel → zählt nur, wenn JEDER der Typen passt
+                // (v0.54: der Knopf PHeli galt sonst als „Hubschrauber mit Winde“, weil 156 eine hat)
+                const fits = (t) => (def.types || []).includes(t) || (typeClasses[t] || []).some((c) => (def.classes || []).includes(c));
+                if (ids.length && (ids.every(fits) || (def.sets || []).includes(ids.slice().sort((x, y) => x - y).join()))) add(r, n * (def.per ? Math.min(...ids.map((t) => def.per[t] || 1)) : 1));
             }
         }
         return out;
@@ -6265,12 +6268,6 @@ details.lwp-da-sec summary{cursor:pointer}
     // equipment_mode ist nur ein Schalter der AAO, kein Fahrzeug
     const aaoVehicleCount = (aao) => [...Object.entries(aao.vehicle_classes || {}).filter(([k]) => k !== 'equipment_mode').map(([, n]) => n), ...Object.values(aao.vehicle_types || {})]
         .reduce((s, n) => s + (Number(n) || 0), 0);
-    // Überschuss: geschickte Fahrzeuge minus verlangte, die davon gedeckt sind (grob, ein HLF deckt LF+RW)
-
-    // Beste Knopf-Kombination für einen Einsatz: erst der Knopf, der am meisten abdeckt (bei Gleichstand weniger
-    // Überschuss), dann so lange ergänzen, bis nichts mehr fehlt oder kein Knopf mehr hilft. Ein Knopf darf
-    // mehrfach gedrückt werden (Großeinsatz: 4× Hundertschaft); höchstens AAO_MAX_PRESS Drücke.
-    // Ergebnis: { picks: [aao], missing: {anf: n}, extra }
     const AAO_MAX_PRESS = 30;
     // Knöpfe zusammenfassen: [B5, Hundertschaft, Hundertschaft] → „1.5 B5 + 2× 1.4 Hundertschaft“
     // withKey: Tastenkürzel des Knopfs dazuschreiben („1.5 B5 [Taste 5]“), falls im Spiel eins hinterlegt ist
@@ -6280,7 +6277,7 @@ details.lwp-da-sec summary{cursor:pointer}
         const key = (a) => (withKey && a.hotkey ? ` [Taste ${String(a.hotkey).toUpperCase()}]` : '');
         return [...n].map(([a, k]) => `${k > 1 ? `${k}× ` : ''}${a.caption}${key(a)}`).join(' + ');
     }
-    // Fahrzeuge eines Knopfs je Organisation (fw/rd/pol/thw), soweit aus Klassen/Typen bekannt – Rest zählt nicht
+    // Organisation je Klasse/Typ (fw/rd/pol/thw), auch für die Personalrechnung
     const AAO_CLASS_ORG = (() => {
         const m = {};
         for (const d of Object.values(AAO_REQ)) for (const c of d.classes || []) if (!m[c]) m[c] = d.org;
@@ -6291,64 +6288,146 @@ details.lwp-da-sec summary{cursor:pointer}
         for (const d of Object.values(AAO_REQ)) for (const t of d.types || []) if (!m[t]) m[t] = d.org;
         return m;
     })();
-    function aaoOrgCounts(aao) {
-        const out = {};
+    // Gruppe für die Knopf-Auswahl: wie die Organisation, aber mit eigenen Gruppen, die nur zählen, wenn der Einsatz sie verlangt:
+    // „pat“ = Patiententransport (schickst du selbst je Patient → kein MANV 5 für einen GW-San), SEK, MEK, Wasserwerfer
+    // (kein SEK beim Rockkonzert, nur weil Streifenwagen dabei sind).
+    const AAO_GROUP_REQS = { pat: ['ambulances'], sek: ['sek'], mek: ['mek'], wawe: ['wasserwerfer'] };
+    const AAO_CLASS_GROUP = (() => {
+        const m = { ...AAO_CLASS_ORG, water_amount_tlf_water_carrier: 'fw', kdow_lna: 'rd', kdow_orgl: 'rd', gw_wasserrettung: 'rd', thw_mlw5: 'thw', thw_lkw_7_lkr_19_tm: 'thw', rescue_dogs_thw: 'thw',
+            sek_zf: 'sek', sek_mtf: 'sek', mek_zf: 'mek', mek_mtf: 'mek', wasserwerfer: 'wawe' };
+        for (const c of ['rtw', 'any_rtw', 'naw', 'naw_or_rtw_and_nef', 'naw_or_rtw_and_nef_or_rth', 'nef', 'nef_only', 'ktw', 'ktw_b', 'ktw_or_rtw', 'ktw_or_rtw_2', 'rth_only', 'grtw']) m[c] = 'pat';
+        return m;
+    })();
+    const AAO_TYPE_GROUP = (() => {
+        const m = { ...AAO_TYPE_ORG };
+        for (const [o, ts] of Object.entries({ fw: [105, 120, 163, 167, 189], thw: [100, 101, 102, 122, 123, 124, 175, 176, 177, 178], rd: [130, 131, 153, 158], pol: [137], pat: [28, 29, 31, 73, 74, 97, 157] })) for (const t of ts) m[t] = o;
+        return m;
+    })();
+    // Spezialfahrzeuge, die nebenbei auch eine allgemeine Anforderung erfüllen: Typ → Anforderungen, für die sie gedacht sind.
+    // Verlangt der Einsatz keine davon, sind sie nur Notlösung (Autobahnpolizei beim Ladendiebstahl, Sonderlöschmittel beim
+    // Mülleimerbrand, Bergrettung als Hundestaffel) – ein normaler Knopf geht vor.
+    const AAO_SPECIAL = (() => {
+        const berg = ['mountain', 'mountain_equipment', 'mountain_command', 'mountain_atv', 'mountain_snow', 'mountain_height_rescue'];
+        const tesi = ['disaster_response_technology_equipment', 'disaster_response_technology_trailer', 'disaster_response_technology_crew'];
+        return { 98: ['civil_patrolcar'], 103: ['police_service_group_leader'], 184: ['highway_police'], 156: ['police_helicopters'], 159: ['coastal_boat_large'],
+            153: berg, 158: berg, 163: ['railway_fire'], 167: [], 175: tesi, 189: ['brush_truck', 'wildfire_equipment'] };
+    })();
+    // Knopf in Teile zerlegt (einmal je Knopf): [{ n Fahrzeuge, prov: {anf: Menge je Fahrzeug}, org, special }]
+    const AAO_PARTS = new WeakMap();
+    function aaoParts(aao, provOf) {
+        let parts = AAO_PARTS.get(aao);
+        if (parts) return parts;
+        parts = [];
+        const push = (raw, one, org, special) => {
+            const n = Number(raw) || 0;
+            if (n) parts.push({ n, prov: provOf(one), org, special });
+        };
         for (const [c, raw] of Object.entries(aao.vehicle_classes || {})) {
-            const n = Number(raw) || 0;
-            if (n && c !== 'equipment_mode' && AAO_CLASS_ORG[c]) out[AAO_CLASS_ORG[c]] = (out[AAO_CLASS_ORG[c]] || 0) + n;
+            if (c !== 'equipment_mode') push(raw, { vehicle_classes: { [c]: 1 } }, AAO_CLASS_GROUP[c], null);
         }
-        for (const [k, raw] of Object.entries(aao.vehicle_types || {})) {
-            const n = Number(raw) || 0;
-            const o = aaoTypeKeyIds(k).map((t) => AAO_TYPE_ORG[t]).find(Boolean);
-            if (n && o) out[o] = (out[o] || 0) + n;
+        for (const [key, raw] of Object.entries(withTractorKeys(aao))) {
+            const ids = aaoTypeKeyIds(key);
+            push(raw, { vehicle_types: { [key]: 1 } }, ids.map((t) => AAO_TYPE_GROUP[t]).find(Boolean), ids.map((t) => AAO_SPECIAL[t]).find(Boolean) || null);
         }
-        return out;
+        parts.mixed = new Set(parts.map((p) => p.org).filter((o) => o && !AAO_GROUP_REQS[o])).size > 1; // z. B. B4: Feuerwehr + Polizei
+        AAO_PARTS.set(aao, parts);
+        return parts;
     }
-    // Strafe je Fahrzeug einer Organisation, die der Einsatz gar nicht verlangt (Feuerwehr bei reinem Polizeieinsatz)
-    const AAO_FOREIGN_WEIGHT = 0.5;
-    function aaoBestCombo(needs, aaos, provOf) {
-        // Schnell: nur Anforderungen dieses Einsatzes als Zahlenliste, nur Knöpfe, die davon etwas schicken
-        const keys = Object.keys(needs);
-        const miss = keys.map((r) => needs[r]);
-        const orgs = new Set(keys.map((r) => (AAO_REQ[r] || {}).org).filter(Boolean));
-        const cands = [];
-        for (const a of aaos) {
-            const p = provOf(a);
-            const vec = keys.map((r) => p[r] || 0);
-            if (!vec.some((n) => n > 0)) continue;
-            const foreign = Object.entries(aaoOrgCounts(a)).filter(([o]) => !orgs.has(o)).reduce((x, [, n]) => x + n, 0);
-            cands.push({ a, vec, sent: aaoVehicleCount(a), foreign });
+    // Was ein Druck kostet, gemessen in Knopfdrücken: Ein Druck mehr lohnt sich, wenn er mehr als 4 überzählige eigene
+    // oder mehr als 2 fremde Fahrzeuge erspart.
+    const AAO_COST_OWN = 0.25;
+    const AAO_COST_FOREIGN = 0.45;
+    const AAO_COST_SPECIAL = 1;
+    // Lieber „fehlt“ melden als diesen Knopf nennen, wenn fremde/überzählige Fahrzeuge den Nutzen überwiegen: ganzer THW-Zug
+    // für ein Räumgerät ist ok, der gemischte B4 (Feuerwehr + Polizei, 26 Fahrzeuge) für zwei Polizeimotorräder nicht.
+    const AAO_LIMIT_OWN = 0.07;
+    const AAO_LIMIT_MIXED = 0.2;
+    const AAO_LIMIT_FOREIGN = 0.5;
+    // Knopf auf die Anforderungen eines Einsatzes reduziert (Zahlenlisten statt Objekte – läuft für 3.800 Einsätze × alle Knöpfe)
+    function aaoCandidate(a, keys, needs, orgs, provOf) {
+        const all = aaoParts(a, provOf);
+        const c = { a, parts: [], own: 0, foreign: 0, sent: 0, used: 0, v: null, limit: all.mixed ? AAO_LIMIT_MIXED : AAO_LIMIT_OWN };
+        for (const p of all) {
+            const foreign = !!p.org && !orgs.has(p.org);
+            c.sent += p.n;
+            if (foreign) c.foreign += p.n; else c.own += p.n;
+            const idx = [];
+            for (let i = 0; i < keys.length; i++) if (p.prov[keys[i]]) idx.push(i, p.prov[keys[i]]);
+            if (idx.length) c.parts.push({ n: p.n, idx, foreign, special: !!p.special && !p.special.some((r) => needs[r]),
+                // eigentliche Aufgabe, die dieses Fahrzeug selbst erfüllt: ist sie schon gedeckt, ist ein weiteres nur Notlösung (2. DGL als Streife)
+                own: p.special ? p.special.filter((r) => needs[r] && p.prov[r]).map((r) => keys.indexOf(r)) : [] });
         }
-        const picks = [];
-        const used = new Map();
-        let sent = 0;
-        let covered = 0;
-        for (let step = 0; step < AAO_MAX_PRESS && miss.some((n) => n > 0); step++) {
+        c.keys = [...new Set(c.parts.flatMap((p) => p.idx.filter((x, j) => j % 2 === 0)))];
+        return c.parts.length ? c : null;
+    }
+    // Nutzen und Kosten eines Drucks beim jetzigen Rest: jedes Fahrzeug wird nur einmal verbraucht. left wird dabei verändert.
+    function aaoPressValue(c, left) {
+        let { own, foreign } = c;
+        let gain = 0;
+        let special = 0;
+        for (const p of c.parts) {
+            let used = 0;
+            const makeshift = p.special || (p.own.length > 0 && !p.own.some((i) => left[i] > 0));
+            for (let j = 0; j < p.idx.length; j += 2) {
+                const i = p.idx[j];
+                if (left[i] <= 0) continue;
+                const k = Math.min(left[i], p.n * p.idx[j + 1]);
+                left[i] -= k;
+                gain += k;
+                used = Math.max(used, Math.ceil(k / p.idx[j + 1]));
+            }
+            if (p.foreign) foreign -= used; else own -= used;
+            if (makeshift) special += used;
+        }
+        return { gain, cost: 1 + AAO_COST_OWN * own + AAO_COST_FOREIGN * foreign + AAO_COST_SPECIAL * special,
+            fits: gain > 0 && gain - c.limit * own - AAO_LIMIT_FOREIGN * foreign > 0 };
+    }
+    // Beste Knopf-Kombination: immer der Knopf mit den geringsten Kosten je gedeckter Anforderung, zum Schluss überflüssige
+    // Drücke wieder streichen. Ein Knopf darf mehrfach gedrückt werden, höchstens AAO_MAX_PRESS Drücke.
+    // Ergebnis: { picks: [aao], missing: {anf: n}, unfit: [anf], extra }
+    function aaoBestCombo(needs, aaos, provOf) {
+        const keys = Object.keys(needs);
+        const want = keys.map((r) => needs[r]);
+        const orgs = new Set(keys.map((r) => (AAO_REQ[r] || {}).org).filter(Boolean));
+        for (const [g, rs] of Object.entries(AAO_GROUP_REQS)) if (rs.some((r) => needs[r])) orgs.add(g);
+        const cands = aaos.map((a) => aaoCandidate(a, keys, needs, orgs, provOf)).filter(Boolean);
+        const total = (m) => m.reduce((s, n) => s + n, 0);
+        let miss = want.slice();
+        let steps = [];
+        while (steps.length < AAO_MAX_PRESS && total(miss) > 0) {
             let best = null;
             for (const c of cands) {
-                if (c.a._press !== undefined && (used.get(c) || 0) >= c.a._press) continue; // Fahrzeuge in der Liste aufgebraucht
-                let gain = 0;
-                for (let i = 0; i < keys.length; i++) gain += Math.min(miss[i], c.vec[i]);
-                if (gain <= 0) continue;
-                const extra = sent + c.sent - (covered + gain);
-                // Überschuss der eigenen Organisation ist ok (ganzer THW-Zug, B3 beim Brand). Fahrzeuge einer Organisation,
-                // die der Einsatz gar nicht verlangt, kosten: nicht 2× B4 (30 Feuerwehrfahrzeuge) für 5 FuStW.
-                const score = gain - AAO_FOREIGN_WEIGHT * c.foreign;
-                if (score <= 0) continue; // fremde Fahrzeuge überwiegen → lieber „fehlt“ melden
-                if (!best || score > best.score || (score === best.score && (gain > best.gain || (gain === best.gain && extra < best.extra)))) best = { c, gain, extra, score };
+                if (c.a._press !== undefined && c.used >= c.a._press) continue; // Fahrzeuge in der Liste aufgebraucht
+                const v = c.v || (c.v = aaoPressValue(c, miss.slice())); // gilt, bis sich eine seiner Anforderungen ändert
+                if (!v.fits) continue;
+                const score = v.cost / v.gain;
+                if (!best || score < best.score || (score === best.score && (v.gain > best.gain || (v.gain === best.gain && c.sent < best.c.sent)))) best = { c, gain: v.gain, score };
             }
             if (!best) break;
-            for (let i = 0; i < keys.length; i++) miss[i] = Math.max(0, miss[i] - best.c.vec[i]);
-            picks.push(best.c.a);
-            used.set(best.c, (used.get(best.c) || 0) + 1);
-            sent += best.c.sent;
-            covered += best.gain;
+            const before = miss.slice();
+            aaoPressValue(best.c, miss);
+            for (const c of cands) if (c.keys.some((i) => before[i] !== miss[i])) c.v = null;
+            best.c.used++;
+            steps.push(best.c);
+        }
+        const restOf = (list) => { const m = want.slice(); for (const c of list) aaoPressValue(c, m); return m; };
+        const open = total(miss);
+        if (steps.length > 1) {
+            for (const c of [...new Set(steps)].sort((x, y) => y.sent - x.sent)) {
+                for (let i = steps.lastIndexOf(c); i >= 0 && steps.length > 1; i = steps.lastIndexOf(c)) {
+                    const rest = steps.filter((x, j) => j !== i);
+                    if (total(restOf(rest)) > open) break;
+                    steps = rest;
+                }
+            }
+            miss = restOf(steps);
         }
         const missing = {};
         keys.forEach((r, i) => { if (miss[i] > 0) missing[r] = miss[i]; });
-        // unfit: offene Anforderungen, für die kein Knopf ohne zu viele fremde Fahrzeuge existiert (≠ nur Drücklimit erreicht)
-        const unfit = keys.filter((r, i) => miss[i] > 0 && !cands.some((c) => c.vec[i] - AAO_FOREIGN_WEIGHT * c.foreign > 0));
-        return { picks, missing, unfit, extra: Math.max(0, sent - covered) };
+        // unfit: offene Anforderungen, für die kein passender Knopf existiert (≠ nur Drücklimit erreicht)
+        const unfit = keys.filter((r, i) => miss[i] > 0 && !cands.some((c) => aaoPressValue(c, miss.map((n, j) => (j === i ? n : 0))).fits));
+        const sent = steps.reduce((s, c) => s + c.sent, 0);
+        return { picks: steps.map((c) => c.a), missing, unfit, extra: Math.max(0, sent - (total(want) - total(miss))) };
     }
 
     // Kann der Spieler diese Anforderung überhaupt erfüllen? (besitzt einen passenden Fahrzeugtyp)
@@ -6397,14 +6476,17 @@ details.lwp-da-sec summary{cursor:pointer}
     function learnTypeClasses(doc) {
         const st = aaoClassStore();
         let n = 0;
+        let changed = false;
         for (const cb of doc.querySelectorAll('input.vehicle_checkbox[vehicle_type_id]')) {
             const t = cb.getAttribute('vehicle_type_id');
             const cls = [...cb.attributes].map((a) => a.name).filter((k) => !AAO_CB_BASE.has(k) && !k.startsWith('data-'));
             // auch ohne Klassen merken (Zivi, LauKw …) – sonst gilt der Typ ewig als unbekannt
-            st.types[t] = [...new Set([...(st.types[t] || []), ...cls])];
+            const known = st.types[t];
+            if (!known || cls.some((k) => !known.includes(k))) { st.types[t] = [...new Set([...(known || []), ...cls])]; changed = true; }
             n++;
         }
-        if (n) { st.ts = Date.now(); GM_setValue(AAOCLS_KEY, st); }
+        // Nur speichern, wenn etwas neu ist (oder der Zeitstempel älter als ein Tag) – vorher bei jedem Einsatzfenster zweimal
+        if (n && (changed || Date.now() - st.ts > 864e5)) { st.ts = Date.now(); GM_setValue(AAOCLS_KEY, st); }
         return n;
     }
     // Laufende Einsätze lesen (nur Ansicht, nichts wird alarmiert), bis die eigenen Typen bekannt sind –
@@ -6465,19 +6547,28 @@ details.lwp-da-sec summary{cursor:pointer}
         const aaos = aaosIn.map((a) => aaoWithTractors(a, tractors));
         const provCache = new Map();
         const provOf = (a) => { if (!provCache.has(a)) provCache.set(a, aaoProvides(a, typeClasses)); return provCache.get(a); };
-        const owned = (r) => reqOwned(r, ownedTypes, typeClasses);
+        const ownedCache = {};
+        const owned = (r) => (r in ownedCache ? ownedCache[r] : (ownedCache[r] = reqOwned(r, ownedTypes, typeClasses)));
         const rows = [];
+        // Viele Varianten verlangen exakt dasselbe → jede Kombination nur einmal rechnen
+        const comboCache = new Map();
+        const comboFor = (must) => {
+            const sig = Object.keys(must).sort().map((r) => `${r}:${must[r]}`).join();
+            if (!comboCache.has(sig)) comboCache.set(sig, aaoBestCombo(must, aaos, provOf));
+            return comboCache.get(sig);
+        };
+        let pause = Date.now();
         const gapReqs = {}; // Anforderung ohne passenden Knopf (keiner, oder nur in Knöpfen mit zu vielen fremden Fahrzeugen)
         for (const [idx, m] of missions.entries()) {
-            // Spiel nicht einfrieren: alle 600 Einsätze kurz Luft holen
-            if (idx % 600 === 0) { if (onStep) onStep(idx, missions.length); await new Promise((r) => setTimeout(r, 0)); }
+            // Spiel nicht einfrieren: spätestens alle 40 ms kurz Luft holen (vorher alle 600 Einsätze = bis zu 1 s Stillstand)
+            if (idx === 0 || Date.now() - pause > 40) { if (onStep) onStep(idx, missions.length); await new Promise((r) => setTimeout(r, 0)); pause = Date.now(); }
             const { maybe } = m; // kompakte Einsatzliste: { id, name, must, maybe, oi }
             // „nur angefordert, wenn vorhanden“ (Außenlastbehälter, Diensthundestaffel): ohne eigenes Fahrzeug fällt es weg
             const must = Object.fromEntries(Object.entries(m.must).filter(([r]) => !(m.oi || []).includes(r) || owned(r)));
             if (!Object.keys(must).length) continue;
             // Einsatz kommt nur, wenn du die Fahrzeuge hast (grob – Voraussetzungen kennt nur das Spiel)
             if (!Object.keys(must).every(owned)) continue;
-            const combo = aaoBestCombo(must, aaos, provOf);
+            const combo = comboFor(must);
             // ✅ ein Knopf einmal · ⚠️ mehrere Drücke/Knöpfe · 🛑 für mindestens eine Anforderung gibt es keinen Knopf
             const noButton = combo.unfit.length > 0;
             const level = noButton ? 'bad' : !sumVals(combo.missing) && combo.picks.length === 1 ? 'ok' : 'warn';
@@ -6633,7 +6724,7 @@ details.lwp-da-sec summary{cursor:pointer}
     const aaoClassLabel = (c) => AAO_CLASS_LABELS[c] || c;
 
     // --- Kompakte Einsatzliste für das Einsatzfenster (einmal pro Woche, statt 4 MB bei jedem Fenster) ----
-    const MISSIONS_KEY = 'lwp_missions7'; // 2: Wahrscheinlichkeiten (ch) · 3: Patienten (p) · 4: Ersatz für FuStW (rp) · 5: Personal (pe), Betroffene (ca) · 6: Freischalt-Bedingungen (pre), Credits (cr) · 7: Gefangene (gp), Folgeeinsätze (fu)
+    const MISSIONS_KEY = 'lwp_missions8'; // 8: gepackt (packMissions) · 2: Wahrscheinlichkeiten (ch) · 3: Patienten (p) · 4: Ersatz für FuStW (rp) · 5: Personal (pe), Betroffene (ca) · 6: Freischalt-Bedingungen (pre), Credits (cr) · 7: Gefangene (gp), Folgeeinsätze (fu)
     const MISSIONS_MAX_AGE = 7 * 864e5;
     function saveMissionCache(missions) {
         selfCheck('einsatzliste', Array.isArray(missions) && missions.length > 100 && missions.some((x) => x.requirements && x.additional),
@@ -6659,9 +6750,49 @@ details.lwp-da-sec summary{cursor:pointer}
                     ...(Object.keys(pre).length ? { pre } : {}), ...(cr ? { cr } : {}), ...(gp ? { gp } : {}), ...(fu ? { fu } : {}) };
             }
         }
-        GM_setValue(MISSIONS_KEY, { ts: Date.now(), m });
-        for (const old of ['lwp_missions', 'lwp_missions2', 'lwp_missions3', 'lwp_missions4', 'lwp_missions5', 'lwp_missions6']) if (GM_getValue(old, null)) GM_setValue(old, null); // alte Listen freigeben
+        storeMissions(m, Date.now());
         return m;
+    }
+    // Tampermonkey hält den ganzen Script-Speicher für jede Seite und jedes Einsatzfenster bereit → die Einsatzliste (3.800 Einsätze)
+    // liegt gepackt: Namen der Anforderungen in einer Liste (k), gleiche Anforderungssätze nur einmal (p). 1,9 → 0,7 MB, verlustfrei.
+    const PACK_FIELDS = ['must', 'maybe', 'ch', 'pre'];
+    function packMissions(m) {
+        const k = [];
+        const kIx = new Map();
+        const p = [];
+        const pIx = new Map();
+        const key = (name) => { if (!kIx.has(name)) { kIx.set(name, k.length); k.push(name); } return kIx.get(name); };
+        const ref = (o) => {
+            const flat = Object.entries(o).flatMap(([name, n]) => [key(name), n]);
+            const s = JSON.stringify(flat);
+            if (!pIx.has(s)) { pIx.set(s, p.length); p.push(flat); }
+            return pIx.get(s);
+        };
+        const o = {};
+        for (const [id, x] of Object.entries(m)) {
+            o[id] = { ...x };
+            for (const f of PACK_FIELDS) if (x[f]) o[id][f] = ref(x[f]);
+        }
+        return { k, p, o };
+    }
+    function unpackMission(z, id) {
+        const x = z.o[id];
+        if (!x) return undefined;
+        const out = { ...x };
+        for (const f of PACK_FIELDS) {
+            if (x[f] === undefined) continue;
+            const flat = z.p[x[f]];
+            const v = {};
+            for (let i = 0; i < flat.length; i += 2) v[z.k[flat[i]]] = flat[i + 1];
+            out[f] = v;
+        }
+        return out;
+    }
+    function storeMissions(m, ts) {
+        const z = packMissions(m);
+        GM_setValue(MISSIONS_KEY, { ts, z });
+        for (const old of ['lwp_missions', 'lwp_missions2', 'lwp_missions3', 'lwp_missions4', 'lwp_missions5', 'lwp_missions6', 'lwp_missions7']) if (GM_getValue(old, null)) GM_setValue(old, null); // alte Listen freigeben
+        return z;
     }
     // v0.49: Gefangene [min, max] aus additional (im Spiel geprüft 22.12.2026: min/max_possible_prisoners)
     function missionPrisoners(x) {
@@ -6769,19 +6900,146 @@ details.lwp-da-sec summary{cursor:pointer}
     function missionCare(x) {
         const a = x.additional || {};
         const max = Number(a.care_affected_people_max) || 0;
-        if (!max) return null;
+        // 554 Einsätze haben keine Betroffenen, verlangen aber Verpflegung für die Einsatzkräfte (z. B. Bundesliga-Spiel, v0.54)
+        if (!max && !a.care_includes_staff_members) return null;
         return [Number(a.care_affected_people_min) || 0, max, a.care_education_per_affected_people ? 1 : 0, a.care_includes_staff_members ? 1 : 0];
     }
-    function careLine(ca, crewAll) {
-        const [min, max, edu, staff] = ca;
-        const span = (f) => (f(min) === f(max) ? `${f(max)}` : `${f(min)}–${f(max)}`);
-        const parts = [`<b>${min}–${max}</b> Betroffene`];
-        const tip = [];
-        if (edu) { parts.push(`Betreuer ${span((n) => Math.ceil(n / 10))}`); tip.push('Betreuungspersonal 1 pro 10 Betroffene'); }
-        if (staff) { parts.push(`Verpflegung ${Math.ceil(crewAll / 25) || '–'}`); tip.push(`Verpflegungspersonal 1 pro 25 Einsatzkräfte (jetzt ${crewAll})`); }
-        parts.push(`Ausstattung ${span((n) => Math.ceil((n + crewAll) / 250))}`);
-        tip.push('Betreuungs-/Verpflegungsausstattung 1 pro 250 Betroffene + Einsatzkräfte');
-        return infoChip('unk', `🏕️ ${parts.join(' · ')}`, tip.join(' · '));
+    // Was ein Fahrzeug sicher mitbringt (Pflichtausbildung im Katalog): c = Betreuer der SEG, o = Betreuer von Feuerwehr/THW, h = Verpflegungshelfer, e = Ausstattung.
+    // Bt LKW (133) nur mit FKH, LKW 7 Lbw (176) nur mit Anh 12 Lbw → Ausstattung zählt beim Anhänger.
+    const CARE_TYPES = {
+        130: { c: 1, h: 2, e: 1 }, 131: { c: 9 }, 132: { e: 1 }, 133: { c: 1, h: 2 },
+        138: { o: 1, h: 2, e: 1 }, 139: { o: 1, h: 2, e: 1 }, 140: { o: 6 }, 141: { e: 1 }, 142: { e: 1 },
+        176: { o: 1, h: 2 }, 177: { o: 5 }, 178: { e: 1 },
+    };
+    const CARE_KEYS = ['c', 'o', 'h', 'e'];
+    const CARE_CREW_MAX = 10000; // mehr Einsatzkräfte muss man laut Spielteam nie versorgen
+    // Bedarf wie die Infobox des Spiels (Spieler-Anleitung im Forum, live geprüft 24.12.2026: 133 Betroffene → 13 + 2 + 1):
+    // Personal abgerundet, Ausstattung aufgerundet, 2 Verpflegungshelfer je Ausstattung. Einsatzkräfte nur, wenn der Einsatz es verlangt.
+    // Betroffene brauchen IMMER Betreuer – care_education_per_affected_people und die Hilfeseite fehlen bei 456 Einsätzen zu Unrecht.
+    function careNeed(ca, crew) {
+        const [, max, , staff] = ca;
+        const fed = staff ? Math.min(crew, CARE_CREW_MAX) : 0;
+        const e = Math.ceil((max + fed) / 250);
+        return { c: Math.floor(max / 10), o: Math.floor(fed / 25), h: 2 * e, e };
+    }
+    function careSupply(types) {
+        const out = { c: 0, o: 0, h: 0, e: 0 };
+        for (const [t, n] of Object.entries(types)) for (const k of CARE_KEYS) out[k] += ((CARE_TYPES[t] || {})[k] || 0) * n;
+        return out;
+    }
+    // Fahrzeuge eines reinen Betreuungsknopfs als { Typ: Anzahl }, sonst null (kein Löschzug, nur weil eine GW-Küche dabei ist)
+    function careButton(aao) {
+        if (Object.entries(aao.vehicle_classes || {}).some(([c, n]) => c !== 'equipment_mode' && Number(n) > 0)) return null;
+        const out = {};
+        for (const [key, raw] of Object.entries(aao.vehicle_types || {})) {
+            const n = Number(raw) || 0;
+            if (!n) continue;
+            const ids = aaoTypeKeyIds(key);
+            if (ids.length !== 1 || !CARE_TYPES[ids[0]]) return null;
+            out[ids[0]] = (out[ids[0]] || 0) + n;
+        }
+        return Object.keys(out).length ? out : null;
+    }
+    // Was nach diesem Angebot noch fehlt. Regeln vom Spielteam (Forum, Themen 24533 und 25430):
+    // SEG-Betreuer versorgen Betroffene (1:10) UND Einsatzkräfte (1:25), Feuerwehr/THW nur Einsatzkräfte; jede Person zählt nur einmal.
+    function careRest(need, sup) {
+        const spare = Math.max(0, sup.c - need.c); // Betreuer, die für die Einsatzkräfte übrig sind
+        return { c: Math.max(0, need.c - sup.c), o: Math.max(0, need.o - sup.o - spare), h: Math.max(0, need.h - sup.h), e: Math.max(0, need.e - sup.e) };
+    }
+    const careAdd = (a, b, f = 1) => Object.fromEntries(CARE_KEYS.map((k) => [k, a[k] + f * b[k]]));
+    // Knöpfe für den fehlenden Rest. free = freie Fahrzeuge der Alarmliste je Typ (null = unbekannt → unbegrenzt).
+    function carePicks(need, have, aaos, free) {
+        const stock = free ? { ...free } : null;
+        const btns = aaos.map((a) => ({ a, types: careButton(a) })).filter((b) => b.types);
+        const load = (b) => Object.fromEntries(Object.entries(b.types).map(([t, n]) => [t, stock ? Math.min(n, stock[t] || 0) : n]).filter(([, n]) => n));
+        const start = careRest(need, have);
+        const share = (left) => CARE_KEYS.reduce((s, k) => s + (start[k] ? left[k] / start[k] : 0), 0);
+        const picks = [];
+        let sum = have;
+        let left = start;
+        while (sumVals(left) && picks.length < 60) {
+            let best = null;
+            for (const b of btns) {
+                const types = load(b);
+                const sup = careSupply(types);
+                const gain = share(left) - share(careRest(need, careAdd(sum, sup)));
+                const score = gain / (sumVals(types) || 1);
+                if (gain > 1e-9 && (!best || score > best.score)) best = { a: b.a, types, sup, score };
+            }
+            if (!best) break;
+            sum = careAdd(sum, best.sup);
+            left = careRest(need, sum);
+            if (stock) for (const [t, n] of Object.entries(best.types)) stock[t] -= n;
+            picks.push(best);
+        }
+        // Drücke, die durch spätere überflüssig wurden, wieder streichen
+        for (let i = picks.length - 1; i >= 0; i--) {
+            const without = careAdd(sum, picks[i].sup, -1);
+            if (sumVals(careRest(need, without)) > sumVals(left)) continue;
+            sum = without;
+            picks.splice(i, 1);
+        }
+        // button: Knöpfe dafür gäbe es, nur stehen die Fahrzeuge nicht (frei) in der Alarmliste, evtl. erst nach „Mehr Fahrzeuge laden“
+        const button = !!stock && CARE_KEYS.every((k) => !left[k] || btns.some((b) => careSupply(b.types)[k] || (k === 'o' && careSupply(b.types).c)));
+        return { picks: picks.map((x) => x.a), missing: left, button };
+    }
+    // Einsatzkräfte, die ein AAO-Vorschlag bringt (Höchstbesatzung laut Katalog; Klasse → größtes bekanntes Fahrzeug)
+    function aaoCrew(picks, typeClasses, vehicles) {
+        const seats = (t) => Number((vehicles[t] || {}).maxPersonnel) || 0;
+        let sum = 0;
+        for (const a of picks) {
+            for (const [c, n] of Object.entries(a.vehicle_classes || {})) {
+                if (c === 'equipment_mode' || !Number(n)) continue;
+                sum += Number(n) * Math.max(0, ...Object.keys(typeClasses).filter((t) => (typeClasses[t] || []).includes(c)).map(seats));
+            }
+            for (const [key, n] of Object.entries(a.vehicle_types || {})) sum += (Number(n) || 0) * Math.max(0, ...aaoTypeKeyIds(key).map(seats));
+        }
+        return sum;
+    }
+    // Alles zusammen: Bedarf, schon alarmiert, fehlender Rest und Knöpfe dafür. Es zählen alle Kräfte vor Ort, auch die
+    // Betreuer selbst → mit deren Besatzung nachrechnen, bis sich nichts mehr ändert.
+    function carePlan(ca, crew, onScene, aaos, free, vehicles = {}) {
+        const have = careSupply(onScene);
+        let all = crew;
+        for (let i = 0; ; i++) {
+            const need = careNeed(ca, all);
+            const res = carePicks(need, have, aaos, free);
+            const next = crew + aaoCrew(res.picks, {}, vehicles);
+            if (next <= all || i >= 5) return { need, have, crew: all, rest: careRest(need, have), ...res };
+            all = next;
+        }
+    }
+    function careLine(ca, crewAll, plan) {
+        const [min, max, , staff] = ca;
+        const lo = careNeed([min, min, 0, staff], crewAll);
+        const hi = careNeed(ca, crewAll);
+        const span = (f) => (f(lo) === f(hi) ? `${f(hi)}` : `${f(lo)}–${f(hi)}`);
+        const who = [max && `<b>${min === max ? max : `${min}–${max}`}</b> Betroffene`, staff && `<b>${crewAll || '–'}</b> Einsatzkräfte`].filter(Boolean).join(' + ');
+        const parts = [who, `Betreuer ${span((n) => n.c + n.o)}`, `Verpflegungshelfer ${span((n) => n.h)}`, `Ausstattung ${span((n) => n.e)}`];
+        const tip = ['Betreuer: 1 je 10 Betroffene, 1 je 25 Einsatzkräfte (abgerundet)', 'Ausstattung: 1 je 250 Personen (aufgerundet), dazu je 2 Verpflegungshelfer'];
+        if (!plan) return infoChip('unk', `🏕️ ${parts.join(' · ')}`, tip.join(' · '));
+        if (min !== max) tip.push('Knöpfe mit der Höchstzahl der Betroffenen gerechnet');
+        if (staff) tip.push('Betroffene betreut nur die SEG, Einsatzkräfte auch Feuerwehr und THW; jede Person zählt einmal');
+        const names = { c: 'Betreuer (SEG)', o: 'Betreuer', h: 'Verpflegungshelfer', e: 'Ausstattung' };
+        const miss = CARE_KEYS.filter((k) => plan.missing[k]).map((k) => `${plan.missing[k]}× ${names[k]}`).join(', ');
+        const lvl = miss ? 'bad' : plan.picks.length ? 'warn' : sumVals(plan.need) ? 'ok' : 'unk';
+        const end = (plan.picks.length ? ` → ${aaoPickChips(plan.picks)}` : '') + (miss ? ` · ${plan.button ? 'nicht frei in der Fahrzeugliste' : 'kein Knopf für'}: ${miss}` : '')
+            + (lvl === 'ok' ? ' · schon alarmiert' : '');
+        return infoChip(lvl, `🏕️ ${parts.join(' · ')}${end}`, tip.join(' · '));
+    }
+    // Infobox des Spiels: „132 Betroffene und 133 Einsatzkräfte müssen versorgt werden.“ → genaue Zahlen (Kräfte: nur die vor Ort)
+    function careFromGame(text) {
+        const t = String(text || '');
+        if (!/müssen versorgt werden/.test(t)) return null;
+        const num = (re) => { const x = t.match(re); return x ? Number(x[1].replace(/\D/g, '')) : 0; };
+        return { people: num(/([\d.]+)\s+Betroffene/), crew: num(/([\d.]+)\s+Einsatzkr(?:äfte|aft)/) };
+    }
+    function careBox(doc) {
+        for (const el of doc.querySelectorAll('.alert')) {
+            const r = careFromGame(el.textContent);
+            if (r) return r;
+        }
+        return null;
     }
     // Patienten laut Einsatzdaten: [min, max, 1 = kommen erst am Einsatzende]; null ohne Patienten
     function missionPatients(x) {
@@ -6818,9 +7076,19 @@ details.lwp-da-sec summary{cursor:pointer}
         return `<div class="lwp-line lwp-chipline is-${worst}">${html}</div>`;
     }
     async function missionCache() {
+        const z = await missionPack();
+        return Object.fromEntries(Object.keys(z.o).map((id) => [id, unpackMission(z, id)]));
+    }
+    async function missionPack() {
         const c = GM_getValue(MISSIONS_KEY, null);
-        if (c && c.m && Date.now() - c.ts < MISSIONS_MAX_AGE) return c.m;
-        return saveMissionCache(await gameJson('/einsaetze.json'));
+        if (c && c.z && c.z.o && Date.now() - c.ts < MISSIONS_MAX_AGE) return c.z;
+        return packMissions(saveMissionCache(await gameJson('/einsaetze.json')));
+    }
+    // Ein einzelner Einsatz fürs Einsatzfenster (nicht die ganze Liste auspacken): erster vorhandener Schlüssel
+    async function missionOne(...ids) {
+        const z = await missionPack();
+        const id = ids.find((x) => z.o[x]);
+        return id === undefined ? null : unpackMission(z, id);
     }
     // --- Einsatz-Protokoll (v0.36): beim ersten Öffnen eines Einsatzfensters, bevor etwas alarmiert ist (nur lesen) --------
     // Je Einsatz einmal: Ort, Bedarf, wie viele passende FREIE Fahrzeuge die Liste zeigt und wie weit das nächste ist (km,
@@ -7007,6 +7275,25 @@ details.lwp-da-sec summary{cursor:pointer}
         return restWithReplacements(aaoMissing(base, prov), base, prov, m.rp);
     }
 
+    // Betreuungs-Knöpfe markieren (nur sichtbar, kein Klick); eigene Klassen, weil der AAO-Vorschlag seine Marken selbst aufräumt
+    function markCare(picks) {
+        for (const b of document.querySelectorAll('a.lwp-care-pick')) {
+            b.classList.remove('lwp-care-pick');
+            for (const mk of b.querySelectorAll('.lwp-care-mark')) mk.remove();
+        }
+        const n = new Map();
+        for (const a of picks) n.set(String(a.id), (n.get(String(a.id)) || 0) + 1);
+        for (const b of document.querySelectorAll('a[aao_id]')) {
+            const k = n.get(String(b.getAttribute('aao_id')));
+            if (!k) continue;
+            b.classList.add('lwp-care-pick');
+            const mark = document.createElement('span');
+            mark.className = 'lwp-care-mark';
+            mark.textContent = k > 1 ? `🏕️ ${k}×` : '🏕️';
+            b.prepend(mark);
+        }
+    }
+
     async function initMission() {
         const help = document.querySelector('#mission_help');
         const href = help ? help.getAttribute('href') || '' : '';
@@ -7019,16 +7306,19 @@ details.lwp-da-sec summary{cursor:pointer}
         if (!typeId) return;
         const overlay = decodeURIComponent((href.match(/additive_overlays=([^&#]*)/) || [])[1] || '');
         learnTypeClasses(document); // nebenbei: Fahrzeugtyp → AAO-Klassen aktuell halten
-        let missions;
+        let m;
         let aaoRaw;
         try {
-            [missions, aaoRaw] = await Promise.all([missionCache(), aaoListCached()]);
+            [m, aaoRaw] = await Promise.all([missionOne(...(overlay ? [`${typeId}/${overlay}`] : []), typeId), aaoListCached()]);
         } catch (e) { console.warn('[Wachenplaner] AAO-Hinweis: Daten nicht ladbar', e); return; }
         const tractors = tractorMapStored();
         const aaos = aaoRaw.map((a) => aaoWithTractors(a, tractors));
-        const m = missions[overlay ? `${typeId}/${overlay}` : typeId] || missions[typeId];
         if (!m) return;
         // Patienten, Mindestpersonal, Betroffene direkt unter dem AAO-Vorschlag (bzw. über den AAO-Knöpfen, wenn kein Vorschlag nötig)
+        let draw = () => {};
+        let planned = 0; // Einsatzkräfte aus dem AAO-Vorschlag, die noch nicht alarmiert sind (für die Betreuung)
+        // Besatzung aus dem gespeicherten bzw. eingebauten Katalog: nie auf den Online-Katalog warten (Server weg = 20 s ohne Einsatzhilfe)
+        const seatsOf = m.ca ? { ...CATALOG_BUILTIN.vehicles, ...((GM_getValue(CATALOG_KEY, null) || {}).vehicles || {}) } : {};
         if (m.p || m.pe || m.ca || m.cr || m.gp || m.fu) {
             injectStyles();
             const pbox = document.createElement('div');
@@ -7036,17 +7326,29 @@ details.lwp-da-sec summary{cursor:pointer}
             // Patienten lädt das Spiel teils erst nach dem Fenster und es kommen später welche dazu → alle 2 s neu zählen (nur lesen)
             const tcP = aaoClassStore().types;
             let last = '';
-            const draw = () => {
+            draw = () => {
                 const cur = m.p ? patientsNow(document) : null;
                 const crew = m.pe || m.ca ? crewOnScene(document, tcP) : { all: 0 };
-                const key = JSON.stringify([cur, crew]);
+                let plan = null;
+                // genaue Betroffene und Kräfte vor Ort (auch von Mitspielern) aus der Infobox des Spiels, sonst aus den Einsatzdaten
+                const game = m.ca ? careBox(document) : null;
+                const ca = game ? [game.people, game.people, 1, m.ca[3] || game.crew ? 1 : 0] : m.ca;
+                const crewCare = Math.max(crew.all, game ? game.crew : 0) + planned;
+                if (m.ca) {
+                    const boxes = document.querySelectorAll('input.vehicle_checkbox[vehicle_type_id]');
+                    const free = boxes.length ? {} : null;
+                    for (const cb of boxes) { const t = cb.getAttribute('vehicle_type_id'); if (CARE_TYPES[t]) free[t] = (free[t] || 0) + 1; }
+                    plan = carePlan(ca, crewCare, missionVehicleTypes(document), aaos, free, seatsOf);
+                }
+                const key = JSON.stringify([cur, crew, ca, crewCare, plan && [plan.rest, plan.missing, plan.picks.map((a) => a.id)]]);
                 if (key === last) return;
                 last = key;
-                pbox.innerHTML = chipLine([m.p && patientLine(m.p, cur), m.pe && personnelLine(m.pe, crew), m.ca && careLine(m.ca, crew.all)]) + chipLine(missionInfoChips(m));
+                pbox.innerHTML = chipLine([m.p && patientLine(m.p, cur), m.pe && personnelLine(m.pe, crew), m.ca && careLine(ca, plan ? plan.crew : crewCare, plan)]) + chipLine(missionInfoChips(m));
+                if (plan) markCare(plan.picks);
                 pbox.style.display = pbox.innerHTML ? '' : 'none'; // z. B. nur Personal-Vorgabe und genug Leute → kein leerer Kasten
             };
             draw();
-            const timer = setInterval(() => { if (!pbox.isConnected) clearInterval(timer); else draw(); }, 2000);
+            const timer = setInterval(() => { if (!pbox.isConnected) clearInterval(timer); else if (!document.hidden) draw(); }, 2000);
             const ph = document.querySelector('#mission-aao-group');
             if (ph && ph.parentNode) ph.parentNode.insertBefore(pbox, ph);
             else (document.querySelector('#missing_text') || document.body).insertAdjacentElement('beforebegin', pbox);
@@ -7057,7 +7359,8 @@ details.lwp-da-sec summary{cursor:pointer}
         const onScene = missionVehicleTypes(document);
         const sent = sumVals(onScene) > 0;
         const need = missionNeedNow(m, onScene, tc0);
-        if (!sent) logMissionOpen(document, overlay ? `${typeId}/${overlay}` : typeId, need, aaos, tc0, provOf0);
+        // Protokoll (bis 400 KB lesen/schreiben) erst, wenn der Vorschlag schon sichtbar ist
+        if (!sent) setTimeout(() => logMissionOpen(document, overlay ? `${typeId}/${overlay}` : typeId, need, aaos, tc0, provOf0), 300);
         const game = ((document.querySelector('#missing_text') || {}).textContent || '').replace(/\s+/g, ' ').trim();
         const reqName = (r) => (AAO_REQ[r] ? AAO_REQ[r].label : r);
         const missTxt = (o) => Object.entries(o).map(([r, n]) => `${n}× ${reqName(r)}`).join(', ');
@@ -7123,6 +7426,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 mark.textContent = n > 1 ? `👉 ${n}×` : '👉';
                 b.prepend(mark);
             }
+            if (m.ca) { planned = aaoCrew(combo.picks, tc, seatsOf); draw(); }
             return av.n;
         };
         let listed = render();
@@ -7254,7 +7558,7 @@ details.lwp-da-sec summary{cursor:pointer}
     // ---------------------------------------------------------------
     const CLEANUP_KEY = 'lwp_cleanup';
     const STORAGE_KEYS = {
-        lwp_data: 'Pläne und Vorlagen', lwp_backups: 'Schnappschüsse', lwp_missions5: 'Einsatzliste (kompakt)', lwp_catalog: 'Katalog (online)',
+        lwp_data: 'Pläne und Vorlagen', lwp_backups: 'Schnappschüsse', lwp_missions8: 'Einsatzliste (gepackt)', lwp_catalog: 'Katalog (online)',
         lwp_train: 'Personal & Ausbildung je Wache', lwp_cal: 'Kalender', lwp_limits: 'Umrüst-Grenzen', lwp_crewmax: 'Besatzungsgrößen',
         lwp_aaolist: 'AAO-Knöpfe', lwp_aaoclasses: 'AAO-Klassen', lwp_missionseen: 'Gesehene Einsätze', lwp_fms6: 'Status 6',
         lwp_known_buildings: 'Bekannte Wachen', lwp_kpihist: 'Kachel-Verlauf', lwp_selftest: 'Selbsttest', lwp_refitting: 'Laufende Umrüstungen', lwp_crewdirty: 'Neu lesen nach Zuweisung',
@@ -8522,6 +8826,11 @@ details.lwp-da-sec summary{cursor:pointer}
             box.style.margin = '6px 0';
             (sel.closest('.form-group') || sel.closest('.input-group') || sel).insertAdjacentElement('afterend', box);
         }
+        // Nichts verschoben, gleicher Typ, gleiche Liste → nicht alle 0,5 s neu rechnen und zeichnen
+        const sig = [type, point.latitude, point.longitude, bauab.ts].join();
+        if (bauab.box === box && bauab.sig === sig) return;
+        bauab.box = box;
+        bauab.sig = sig;
         const spacing = bauab.spacing || (bauab.spacing = typeSpacing(bauab.list));
         if (type === '' || !Number.isFinite(point.latitude) || !point.latitude) {
             box.innerHTML = statusLine('unk', '📏 Gebäudetyp wählen und Marker setzen – dann zeigt der Planer den Abstand zu deinen Gebäuden.');
@@ -8783,7 +9092,7 @@ details.lwp-da-sec summary{cursor:pointer}
             if (typeof w.lightboxOpen === 'function') w.lightboxOpen(`/vehicles/${id}`); else location.href = `/vehicles/${id}`;
         });
         // Startwert aus der Fahrzeugliste, danach live über die Funksprüche des Spiels (radioMessage, im Spiel geprüft 22.12.2026)
-        gameList('/api/vehicles').then((list) => {
+        gameList('/api/vehicles', { share: true }).then((list) => {
             for (const v of list || []) if (Number(v.fms_real) === 5) s5.set(v.id, v.queued_mission_id || null);
             render();
         }).catch(() => null);
@@ -8874,7 +9183,8 @@ details.lwp-da-sec summary{cursor:pointer}
         };
         tagRows();
         const list = document.getElementById('vehicle_list_step') || document.body;
-        new MutationObserver(() => tagRows()).observe(list, { childList: true, subtree: true });
+        let tagTimer = null; // viele Änderungen auf einmal (Nachladen) → einmal beschriften
+        new MutationObserver(() => { if (!tagTimer) tagTimer = setTimeout(() => { tagTimer = null; tagRows(); }, 100); }).observe(list, { childList: true, subtree: true });
 
         // Zähler über den Alarm-Knöpfen + Knöpfe fest oben
         const btns = document.getElementById('dispatch_buttons');
@@ -8895,7 +9205,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 c.textContent = txt ? `✅ ${txt}` : '';
             };
             draw();
-            setInterval(draw, 500);
+            setInterval(() => { if (!document.hidden) draw(); }, 500);
         }
     }
     // ---------------------------------------------------------------
@@ -9030,8 +9340,10 @@ details.lwp-da-sec summary{cursor:pointer}
         let t = null;
         new MutationObserver((muts) => {
             if (muts.every((m) => m.target.classList && m.target.classList.contains('lwp-cl'))) return; // eigene Änderung
-            if (!t) t = setTimeout(() => { t = null; refresh(); }, 1000);
+            if (!t) t = setTimeout(() => { t = null; if (!document.hidden) refresh(); }, 1000);
         }).observe(root, { childList: true, subtree: true });
+        // Tab im Hintergrund: nichts zeichnen, beim Zurückkehren sofort
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
     }
     // ---------------------------------------------------------------
     // Fahrzeugliste der Wachenseite (Ersatz für LSSM „extendedBuilding“)
@@ -9761,7 +10073,7 @@ details.lwp-da-sec summary{cursor:pointer}
     function initFmsWatch() {
         let since = GM_getValue(FMS_SINCE_KEY, {}) || {};
         let dirty = false;
-        gameList('/api/vehicles').then((list) => { since = fmsTrack(since, list); GM_setValue(FMS_SINCE_KEY, since); }).catch(() => null);
+        gameList('/api/vehicles', { share: true }).then((list) => { since = fmsTrack(since, list); GM_setValue(FMS_SINCE_KEY, since); }).catch(() => null);
         const w = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
         const orig = w.radioMessage;
         if (typeof orig === 'function') {
@@ -9771,7 +10083,7 @@ details.lwp-da-sec summary{cursor:pointer}
             };
         }
         setInterval(() => { if (dirty) { dirty = false; GM_setValue(FMS_SINCE_KEY, since); } }, 30000);
-        const khSample = () => gameList('/api/buildings').then((b) => {
+        const khSample = () => gameList('/api/buildings', { share: true }).then((b) => {
             GM_setValue(KH_HIST_KEY, khHistAdd(GM_getValue(KH_HIST_KEY, null), vbHospitals((b || []).filter((x) => x.building_type === VB_KH_TYPE)).rows));
         }).catch(() => null);
         setTimeout(khSample, 60000);
