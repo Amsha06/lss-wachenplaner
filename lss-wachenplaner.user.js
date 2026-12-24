@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.54.0
+// @version      0.55.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -2172,7 +2172,7 @@
 .lwp-modal{top:1%;bottom:1%;overflow:auto}
 .lwp-modal .lwp-scroll{flex:none;overflow:visible}
 }
-.lwp-aao-pick,.lwp-care-pick{outline:5px solid #1565c0 !important;outline-offset:2px;box-shadow:0 0 0 2px #fff inset,0 0 10px 2px rgba(21,101,192,.7) !important;position:relative;z-index:1}
+.lwp-aao-pick,.lwp-care-pick,.lwp-ems-pick{outline:5px solid #1565c0 !important;outline-offset:2px;box-shadow:0 0 0 2px #fff inset,0 0 10px 2px rgba(21,101,192,.7) !important;position:relative;z-index:1}
 .lwp-aao-hint .lwp-line{font-size:13px;border-left-width:5px;padding:6px 10px;box-shadow:0 1px 2px rgba(0,0,0,.08)}
 .lwp-aao-hint .lwp-sym{font-size:18px;line-height:1}
 .lwp-aao-chip{display:inline-block;padding:2px 8px;border-radius:4px;font-weight:700;font-size:13.5px;box-shadow:0 0 0 1px rgba(0,0,0,.25)}
@@ -2184,7 +2184,7 @@
 .lwp-chip[data-lvl]{color:inherit!important;display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:12px;background:rgba(127,127,127,.12);font-size:12.5px;white-space:nowrap}
 .lwp-chip[data-lvl] .lwp-sym{font-size:15px}
 .lwp-chip.is-bad{background:rgba(200,40,40,.14)}.lwp-chip.is-warn,.lwp-chip.is-wip{background:rgba(224,161,0,.18)}.lwp-chip.is-ok{background:rgba(46,139,87,.14)}
-.lwp-aao-mark,.lwp-care-mark{display:inline-block;margin-right:4px;padding:0 5px;border-radius:3px;background:#1565c0;color:#fff;font-weight:700;box-shadow:0 0 0 1px #fff}
+.lwp-aao-mark,.lwp-care-mark,.lwp-ems-mark{display:inline-block;margin-right:4px;padding:0 5px;border-radius:3px;background:#1565c0;color:#fff;font-weight:700;box-shadow:0 0 0 1px #fff}
 /* Reiter Vorlagen: nach Wachentyp gruppiert, Fahrzeuge als Typ-Schilder wie im Spiel */
 .lwp-tplnew{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin:12px 0 4px;padding:9px 10px;background:var(--lwp-soft);border-radius:6px}
 .lwp-tplnew-form{display:flex;flex-wrap:wrap;gap:6px;align-items:center;flex:1 1 420px}
@@ -6724,7 +6724,7 @@ details.lwp-da-sec summary{cursor:pointer}
     const aaoClassLabel = (c) => AAO_CLASS_LABELS[c] || c;
 
     // --- Kompakte Einsatzliste für das Einsatzfenster (einmal pro Woche, statt 4 MB bei jedem Fenster) ----
-    const MISSIONS_KEY = 'lwp_missions8'; // 8: gepackt (packMissions) · 2: Wahrscheinlichkeiten (ch) · 3: Patienten (p) · 4: Ersatz für FuStW (rp) · 5: Personal (pe), Betroffene (ca) · 6: Freischalt-Bedingungen (pre), Credits (cr) · 7: Gefangene (gp), Folgeeinsätze (fu)
+    const MISSIONS_KEY = 'lwp_missions9'; // 9: Wahrscheinlichkeit NEF/RTH bei den Patienten (p) · 8: gepackt (packMissions) · 2: Wahrscheinlichkeiten (ch) · 3: Patienten (p) · 4: Ersatz für FuStW (rp) · 5: Personal (pe), Betroffene (ca) · 6: Freischalt-Bedingungen (pre), Credits (cr) · 7: Gefangene (gp), Folgeeinsätze (fu)
     const MISSIONS_MAX_AGE = 7 * 864e5;
     function saveMissionCache(missions) {
         selfCheck('einsatzliste', Array.isArray(missions) && missions.length > 100 && missions.some((x) => x.requirements && x.additional),
@@ -6791,7 +6791,7 @@ details.lwp-da-sec summary{cursor:pointer}
     function storeMissions(m, ts) {
         const z = packMissions(m);
         GM_setValue(MISSIONS_KEY, { ts, z });
-        for (const old of ['lwp_missions', 'lwp_missions2', 'lwp_missions3', 'lwp_missions4', 'lwp_missions5', 'lwp_missions6', 'lwp_missions7']) if (GM_getValue(old, null)) GM_setValue(old, null); // alte Listen freigeben
+        for (const old of ['lwp_missions', 'lwp_missions2', 'lwp_missions3', 'lwp_missions4', 'lwp_missions5', 'lwp_missions6', 'lwp_missions7', 'lwp_missions8']) if (GM_getValue(old, null)) GM_setValue(old, null); // alte Listen freigeben
         return z;
     }
     // v0.49: Gefangene [min, max] aus additional (im Spiel geprüft 22.12.2026: min/max_possible_prisoners)
@@ -6858,6 +6858,7 @@ details.lwp-da-sec summary{cursor:pointer}
     const persRange = (avg) => [Math.floor(avg / 2), Math.floor(avg * 1.5)];
     // Besatzung der alarmierten Fahrzeuge (unterwegs + vor Ort) je Organisation. Im Spiel geprüft: Spalte 4 der
     // Fahrzeugtabelle (#mission_vehicle_at_mission / #mission_vehicle_driving) ist die Besatzung, z. B. „2“ beim RTW.
+    const EMS_TYPES = new Set(['28', '29', '31', '38', '58', '73', '74', '97', '157']); // RTW, NEF, RTH, KTW, KTW-B, GRTW, NAW, ITW, RTH Winde
     function crewOnScene(doc, typeClasses) {
         const out = { all: 0 };
         const seen = new Set();
@@ -6873,6 +6874,7 @@ details.lwp-da-sec summary{cursor:pointer}
             const o = (typeClasses[t] || []).map((c) => AAO_CLASS_ORG[c]).find(Boolean) || AAO_TYPE_ORG[t] || '?';
             out[o] = (out[o] || 0) + n;
             out.all += n;
+            if (EMS_TYPES.has(t)) out.ems = (out.ems || 0) + n;
         }
         return out;
     }
@@ -7009,17 +7011,18 @@ details.lwp-da-sec summary{cursor:pointer}
             all = next;
         }
     }
-    function careLine(ca, crewAll, plan) {
+    function careLine(ca, crewAll, plan, ems = 0) {
         const [min, max, , staff] = ca;
         const lo = careNeed([min, min, 0, staff], crewAll);
         const hi = careNeed(ca, crewAll);
         const span = (f) => (f(lo) === f(hi) ? `${f(hi)}` : `${f(lo)}–${f(hi)}`);
-        const who = [max && `<b>${min === max ? max : `${min}–${max}`}</b> Betroffene`, staff && `<b>${crewAll || '–'}</b> Einsatzkräfte`].filter(Boolean).join(' + ');
+        const who = [max && `<b>${min === max ? max : `${min}–${max}`}</b> Betroffene`, staff && `<b>${crewAll || '–'}</b> Einsatzkräfte${ems ? ` (davon ca. ${ems} RTW/NEF/RTH)` : ''}`].filter(Boolean).join(' + ');
         const parts = [who, `Betreuer ${span((n) => n.c + n.o)}`, `Verpflegungshelfer ${span((n) => n.h)}`, `Ausstattung ${span((n) => n.e)}`];
         const tip = ['Betreuer: 1 je 10 Betroffene, 1 je 25 Einsatzkräfte (abgerundet)', 'Ausstattung: 1 je 250 Personen (aufgerundet), dazu je 2 Verpflegungshelfer'];
         if (!plan) return infoChip('unk', `🏕️ ${parts.join(' · ')}`, tip.join(' · '));
         if (min !== max) tip.push('Knöpfe mit der Höchstzahl der Betroffenen gerechnet');
         if (staff) tip.push('Betroffene betreut nur die SEG, Einsatzkräfte auch Feuerwehr und THW; jede Person zählt einmal');
+        if (staff && ems) tip.push('RTW/NEF/RTH geschätzt nach den möglichen Patienten: je 2 Leute, noch nicht alarmiert');
         const names = { c: 'Betreuer (SEG)', o: 'Betreuer', h: 'Verpflegungshelfer', e: 'Ausstattung' };
         const miss = CARE_KEYS.filter((k) => plan.missing[k]).map((k) => `${plan.missing[k]}× ${names[k]}`).join(', ');
         const lvl = miss ? 'bad' : plan.picks.length ? 'warn' : sumVals(plan.need) ? 'ok' : 'unk';
@@ -7047,7 +7050,19 @@ details.lwp-da-sec summary{cursor:pointer}
         const max = Number(a.possible_patient) || 0;
         if (!max) return null;
         const min = Math.min(max, Number(a.possible_patient_min) || 0);
-        return [min, max, a.patient_at_end_of_mission ? 1 : 0];
+        const c = x.chances || {};
+        const nef = Math.min(100, Number(c.nef) || 0);
+        const rth = Math.min(100, Number(c.helicopter) || 0);
+        return [min, max, a.patient_at_end_of_mission ? 1 : 0, ...(nef || rth ? [nef, rth] : [])];
+    }
+    // Besatzung von RTW/NEF/NAW/RTH, die noch kommt (nur für die Betreuung – vorgeschlagen werden sie nicht, die schickt der Spieler je Patient):
+    // je Patient 1 RTW, dazu NEF und RTH nach Wahrscheinlichkeit, je 2 Leute (NAW mit 3 ersetzt RTW + NEF und liegt darunter).
+    // Vor dem Eintreffen mit der Höchstzahl, danach mit den Patienten, die wirklich da sind. already = Rettungsdienst, der schon anfährt/da ist.
+    function emsCrew(p, now, arrived, already) {
+        if (!p) return 0;
+        const n = arrived ? now : Math.max(p[1], now);
+        const share = (pct) => Math.ceil((n * (pct || 0)) / 100);
+        return Math.max(0, 2 * (n + share(p[3]) + Math.round((n * (p[4] || 0)) / 100)) - (already || 0));
     }
     // Patienten im Einsatzfenster jetzt: „5 Patienten - 2 unbehandelte Patienten“ (#patient_button_text, im Spiel
     // geprüft), sonst die Patienten-Kacheln. Rückgabe { n, open } (open = unbehandelt, null wenn unbekannt)
@@ -7055,7 +7070,90 @@ details.lwp-da-sec summary{cursor:pointer}
         const txt = (doc.querySelector('#patient_button_text') || {}).textContent || '';
         const t = txt.match(/(\d+)\s*Patient/);
         const u = txt.match(/(\d+)\s*unbehandelt/);
-        return { n: t ? Number(t[1]) : doc.querySelectorAll('.mission_patient').length, open: u ? Number(u[1]) : null };
+        // Wenige Patienten: keine Zählzeile, dafür je Patient ein Balken – rot (progress-bar-danger) = noch unbehandelt (im Spiel geprüft)
+        const list = [...doc.querySelectorAll('.mission_patient')];
+        const bars = list.filter((x) => x.querySelector('.progress-bar')).length;
+        const red = list.filter((x) => x.querySelector('.progress-bar-danger')).length;
+        // was einzelne Patienten ausdrücklich verlangen (Hinweis im Patienten-Kasten)
+        const asks = list.map((x) => [...x.querySelectorAll('.alert')].map((e) => e.textContent).join(' '));
+        return { n: t ? Number(t[1]) : list.length, open: u ? Number(u[1]) : t ? 0 : bars ? red : null,
+            nef: asks.filter((x) => /\bNEF\b|Notarzt/.test(x)).length, rth: asks.filter((x) => /\bRTH\b|Rettungshubschrauber/.test(x)).length };
+    }
+    // --- Rettungsdienst als Empfehlung (v0.55, Wunsch des Spielers) ---
+    // Was ein Fahrzeugtyp für Patienten leistet: r = Transport (RTW), n = Notarzt, h = Hubschrauber
+    const EMS_GIVES = { 28: { r: 1 }, 38: { r: 1 }, 58: { r: 1 }, 73: { r: 1 }, 74: { r: 1, n: 1 }, 97: { r: 1, n: 1 }, 29: { n: 1 }, 31: { h: 1 }, 157: { h: 1 } };
+    const EMS_CLASS = { rtw: 28, any_rtw: 28, nef: 29, nef_only: 29, naw: 74, rth_only: 31 };
+    const EMS_EXTRA = new Set(['kdow_lna', 'kdow_orgl', 'gw_san', 'seg_elw', 'elw_seg', 'mtw']); // dürfen in einem MANV-Knopf mitfahren
+    const EMS_KEYS = ['r', 'n', 'h'];
+    // Knopf nur für den Rettungsdienst? → { types: {typ: n}, extra } sonst null. ITW und GRTW bleiben draußen (die wählt der Spieler gezielt).
+    function emsButton(a) {
+        const types = {};
+        let extra = 0;
+        for (const [c, n] of Object.entries(a.vehicle_classes || {})) {
+            if (c === 'equipment_mode' || !Number(n)) continue;
+            if (EMS_CLASS[c]) types[EMS_CLASS[c]] = (types[EMS_CLASS[c]] || 0) + Number(n);
+            else if (EMS_EXTRA.has(c)) extra += Number(n);
+            else return null;
+        }
+        for (const [key, n] of Object.entries(a.vehicle_types || {})) {
+            if (!Number(n)) continue;
+            const t = aaoTypeKeyIds(key).find((x) => [28, 29, 31, 74].includes(x));
+            if (!t) return null;
+            types[t] = (types[t] || 0) + Number(n);
+        }
+        return Object.keys(types).length ? { types, extra } : null;
+    }
+    function emsSupply(types) {
+        const out = { r: 0, n: 0, h: 0 };
+        for (const [t, k] of Object.entries(types)) for (const [x, m] of Object.entries(EMS_GIVES[t] || {})) out[x] += m * k;
+        return out;
+    }
+    // Bedarf jetzt: jeder unbehandelte Patient 1 RTW; NEF/RTH nach Wahrscheinlichkeit des Einsatzes plus das, was Patienten ausdrücklich verlangen.
+    // Noch keine Patienten zu sehen und niemand da → sichere Mindestzahl. coming = Rettungsmittel, die noch anfahren (die am Einsatz behandeln schon).
+    function emsNeed(p, cur, arrived, coming) {
+        const open = cur.n ? (cur.open === null || cur.open === undefined ? cur.n : cur.open) : arrived ? 0 : p[0];
+        const have = emsSupply(coming || {});
+        const all = { r: open, n: Math.ceil((open * (p[3] || 0)) / 100) + (cur.nef || 0), h: Math.round((open * (p[4] || 0)) / 100) + (cur.rth || 0) };
+        return { open, rest: Object.fromEntries(EMS_KEYS.map((k) => [k, Math.max(0, all[k] - have[k])])) };
+    }
+    // Knöpfe wählen: möglichst viel Bedarf je Druck, überzählige Fahrzeuge kosten. free = freie Fahrzeuge der Alarmliste (null = unbekannt).
+    function emsPicks(need, open, aaos, free) {
+        const stock = free ? { ...free } : null;
+        const btns = aaos.map((a) => ({ a, b: emsButton(a) })).filter((x) => x.b).sort((x, y) => String(x.a.caption).localeCompare(String(y.a.caption), 'de', { numeric: true }));
+        const left = { ...need };
+        const picks = [];
+        let manv = 0;
+        while (sumVals(left) && picks.length < 200) {
+            let best = null;
+            for (const { a, b } of btns) {
+                const types = Object.fromEntries(Object.entries(b.types).map(([t, n]) => [t, stock ? Math.min(n, stock[t] || 0) : n]));
+                const sup = emsSupply(types);
+                let gain = 0;
+                let over = 0.2 * (open >= 5 && !manv ? 0 : b.extra); // LNA, OrgL … im ersten MANV-Knopf erwünscht, danach leicht überzählig
+                for (const k of EMS_KEYS) { const g = Math.min(left[k], sup[k]); gain += g; over += 0.5 * (sup[k] - g); }
+                const score = gain / (1 + over);
+                if (gain && (!best || score > best.score + 1e-9)) best = { a, types, sup, score, extra: b.extra };
+            }
+            if (!best) break;
+            for (const k of EMS_KEYS) left[k] = Math.max(0, left[k] - best.sup[k]);
+            if (stock) for (const [t, n] of Object.entries(best.types)) stock[t] = (stock[t] || 0) - n;
+            if (best.extra) manv++;
+            picks.push(best);
+        }
+        for (let i = picks.length - 1; i >= 0; i--) { // durch spätere Drücke überflüssig geworden → streichen
+            const sum = (without) => EMS_KEYS.map((k) => picks.reduce((s, x, j) => s + (j === without ? 0 : x.sup[k]), 0));
+            if (sum(i).every((v, x) => v >= need[EMS_KEYS[x]] - left[EMS_KEYS[x]])) picks.splice(i, 1);
+        }
+        return { picks: picks.map((x) => x.a), missing: left };
+    }
+    function emsLine(need, plan, listed) {
+        const names = { r: 'RTW', n: 'NEF', h: 'RTH' };
+        const txt = (o) => EMS_KEYS.filter((k) => o[k]).map((k) => `${o[k]}× ${names[k]}`).join(' · ');
+        if (!need.open && !sumVals(need.rest)) return '';
+        const tip = 'Je unbehandeltem Patienten 1 RTW, NEF und RTH nach Wahrscheinlichkeit des Einsatzes geschätzt. Anfahrende Rettungsmittel sind abgezogen, ein NAW zählt als RTW + NEF.';
+        if (!sumVals(need.rest)) return infoChip('ok', '🚑 Rettungsdienst reicht (fährt schon an)', tip);
+        const miss = txt(plan.missing);
+        return infoChip(miss ? 'bad' : 'warn', `🚑 noch <b>${txt(need.rest)}</b>${plan.picks.length ? ` → ${aaoPickChips(plan.picks)}` : ''}${miss ? ` · ${listed ? 'nicht frei in der Fahrzeugliste' : 'kein Knopf für'}: ${miss}` : ''}`, tip);
     }
     function patientLine(p, cur) {
         const now = typeof cur === 'number' ? cur : cur.n;
@@ -7276,20 +7374,21 @@ details.lwp-da-sec summary{cursor:pointer}
     }
 
     // Betreuungs-Knöpfe markieren (nur sichtbar, kein Klick); eigene Klassen, weil der AAO-Vorschlag seine Marken selbst aufräumt
-    function markCare(picks) {
-        for (const b of document.querySelectorAll('a.lwp-care-pick')) {
-            b.classList.remove('lwp-care-pick');
-            for (const mk of b.querySelectorAll('.lwp-care-mark')) mk.remove();
+    // Knöpfe markieren (nur sichtbar, kein Klick): kind 'care' = 🏕️ Betreuung, 'ems' = 🚑 Rettungsdienst
+    function markPicks(picks, kind, icon) {
+        for (const b of document.querySelectorAll(`a.lwp-${kind}-pick`)) {
+            b.classList.remove(`lwp-${kind}-pick`);
+            for (const mk of b.querySelectorAll(`.lwp-${kind}-mark`)) mk.remove();
         }
         const n = new Map();
         for (const a of picks) n.set(String(a.id), (n.get(String(a.id)) || 0) + 1);
         for (const b of document.querySelectorAll('a[aao_id]')) {
             const k = n.get(String(b.getAttribute('aao_id')));
             if (!k) continue;
-            b.classList.add('lwp-care-pick');
+            b.classList.add(`lwp-${kind}-pick`);
             const mark = document.createElement('span');
-            mark.className = 'lwp-care-mark';
-            mark.textContent = k > 1 ? `🏕️ ${k}×` : '🏕️';
+            mark.className = `lwp-${kind}-mark`;
+            mark.textContent = k > 1 ? `${icon} ${k}×` : icon;
             b.prepend(mark);
         }
     }
@@ -7316,6 +7415,7 @@ details.lwp-da-sec summary{cursor:pointer}
         if (!m) return;
         // Patienten, Mindestpersonal, Betroffene direkt unter dem AAO-Vorschlag (bzw. über den AAO-Knöpfen, wenn kein Vorschlag nötig)
         let draw = () => {};
+        let plannedPicks = [];
         let planned = 0; // Einsatzkräfte aus dem AAO-Vorschlag, die noch nicht alarmiert sind (für die Betreuung)
         // Besatzung aus dem gespeicherten bzw. eingebauten Katalog: nie auf den Online-Katalog warten (Server weg = 20 s ohne Einsatzhilfe)
         const seatsOf = m.ca ? { ...CATALOG_BUILTIN.vehicles, ...((GM_getValue(CATALOG_KEY, null) || {}).vehicles || {}) } : {};
@@ -7333,18 +7433,42 @@ details.lwp-da-sec summary{cursor:pointer}
                 // genaue Betroffene und Kräfte vor Ort (auch von Mitspielern) aus der Infobox des Spiels, sonst aus den Einsatzdaten
                 const game = m.ca ? careBox(document) : null;
                 const ca = game ? [game.people, game.people, 1, m.ca[3] || game.crew ? 1 : 0] : m.ca;
-                const crewCare = Math.max(crew.all, game ? game.crew : 0) + planned;
+                const arrived = !!document.querySelector('#mission_vehicle_at_mission a[vehicle_type_id]');
+                const ems = ca && ca[3] && m.p ? emsCrew(m.p, cur.n, arrived, crew.ems) : 0;
+                const crewCare = Math.max(crew.all, game ? game.crew : 0) + planned + ems;
                 if (m.ca) {
                     const boxes = document.querySelectorAll('input.vehicle_checkbox[vehicle_type_id]');
                     const free = boxes.length ? {} : null;
                     for (const cb of boxes) { const t = cb.getAttribute('vehicle_type_id'); if (CARE_TYPES[t]) free[t] = (free[t] || 0) + 1; }
                     plan = carePlan(ca, crewCare, missionVehicleTypes(document), aaos, free, seatsOf);
                 }
-                const key = JSON.stringify([cur, crew, ca, crewCare, plan && [plan.rest, plan.missing, plan.picks.map((a) => a.id)]]);
+                let need = null;
+                let rd = null;
+                let listed = 0;
+                if (m.p) {
+                    // anfahrende Rettungsmittel und solche, die der Fahrzeug-Vorschlag oben schon mitschickt (MANV)
+                    const coming = {};
+                    const seenV = new Set();
+                    for (const a of document.querySelectorAll('#mission_vehicle_driving a[vehicle_type_id]')) {
+                        const id = a.getAttribute('vehicle_id') || a.getAttribute('href');
+                        const t = a.getAttribute('vehicle_type_id');
+                        if (!EMS_GIVES[t] || seenV.has(id)) continue;
+                        seenV.add(id);
+                        coming[t] = (coming[t] || 0) + 1;
+                    }
+                    for (const a of plannedPicks) for (const [t, n] of Object.entries((emsButton(a) || { types: {} }).types)) coming[t] = (coming[t] || 0) + n;
+                    need = emsNeed(m.p, cur, !!document.querySelector('#mission_vehicle_at_mission a[vehicle_type_id]'), coming);
+                    const free = {};
+                    for (const cb of document.querySelectorAll('input.vehicle_checkbox[vehicle_type_id]')) { listed++; const t = cb.getAttribute('vehicle_type_id'); if (EMS_GIVES[t]) free[t] = (free[t] || 0) + 1; }
+                    free[31] = (free[31] || 0) + (free[157] || 0); // RTH mit Winde fliegt auch als RTH
+                    rd = emsPicks(need.rest, need.open, aaos, listed ? free : null);
+                }
+                const key = JSON.stringify([need, rd && [rd.missing, rd.picks.map((a) => a.id)], cur, crew, ca, crewCare, ems, plan && [plan.rest, plan.missing, plan.picks.map((a) => a.id)]]);
                 if (key === last) return;
                 last = key;
-                pbox.innerHTML = chipLine([m.p && patientLine(m.p, cur), m.pe && personnelLine(m.pe, crew), m.ca && careLine(ca, plan ? plan.crew : crewCare, plan)]) + chipLine(missionInfoChips(m));
-                if (plan) markCare(plan.picks);
+                pbox.innerHTML = chipLine([m.p && patientLine(m.p, cur), rd && emsLine(need, rd, listed), m.pe && personnelLine(m.pe, crew), m.ca && careLine(ca, plan ? plan.crew : crewCare, plan, ems)]) + chipLine(missionInfoChips(m));
+                if (plan) markPicks(plan.picks, 'care', '🏕️');
+                if (rd) markPicks(rd.picks, 'ems', '🚑');
                 pbox.style.display = pbox.innerHTML ? '' : 'none'; // z. B. nur Personal-Vorgabe und genug Leute → kein leerer Kasten
             };
             draw();
@@ -7426,7 +7550,9 @@ details.lwp-da-sec summary{cursor:pointer}
                 mark.textContent = n > 1 ? `👉 ${n}×` : '👉';
                 b.prepend(mark);
             }
-            if (m.ca) { planned = aaoCrew(combo.picks, tc, seatsOf); draw(); }
+            planned = aaoCrew(combo.picks, tc, seatsOf);
+            plannedPicks = combo.picks;
+            draw();
             return av.n;
         };
         let listed = render();
@@ -7558,7 +7684,7 @@ details.lwp-da-sec summary{cursor:pointer}
     // ---------------------------------------------------------------
     const CLEANUP_KEY = 'lwp_cleanup';
     const STORAGE_KEYS = {
-        lwp_data: 'Pläne und Vorlagen', lwp_backups: 'Schnappschüsse', lwp_missions8: 'Einsatzliste (gepackt)', lwp_catalog: 'Katalog (online)',
+        lwp_data: 'Pläne und Vorlagen', lwp_backups: 'Schnappschüsse', lwp_missions9: 'Einsatzliste (gepackt)', lwp_catalog: 'Katalog (online)',
         lwp_train: 'Personal & Ausbildung je Wache', lwp_cal: 'Kalender', lwp_limits: 'Umrüst-Grenzen', lwp_crewmax: 'Besatzungsgrößen',
         lwp_aaolist: 'AAO-Knöpfe', lwp_aaoclasses: 'AAO-Klassen', lwp_missionseen: 'Gesehene Einsätze', lwp_fms6: 'Status 6',
         lwp_known_buildings: 'Bekannte Wachen', lwp_kpihist: 'Kachel-Verlauf', lwp_selftest: 'Selbsttest', lwp_refitting: 'Laufende Umrüstungen', lwp_crewdirty: 'Neu lesen nach Zuweisung',
@@ -9612,7 +9738,9 @@ details.lwp-da-sec summary{cursor:pointer}
     // ---------------------------------------------------------------
     const ACT_KEY = 'lwp_alliance_activity'; // { alliance, names: {id: name}, roles: {id: rolle}, snaps: [{ t, c: {id: credits} }] }
     const ACT_KEEP = 60 * 86400000;
-    const ACT_SAME = 20 * 3600000;   // jüngere Messung wird ersetzt (eine pro Tag)
+    const ACT_SAME = 20 * 3600000;   // ab diesem Abstand gilt „nichts verdient“ als inaktiv
+    const ACT_MIN = 6 * 3600000;     // Mindestabstand für einen Vergleich
+    const actDay = (t) => new Date(t).toDateString(); // eine Messung je Kalendertag (wie mergeActivity)
     const ACT_WEEK = 3 * 86400000;   // Vergleich bevorzugt mit einer Messung, die mind. 3 Tage alt ist
     const actDecode = (s) => String(s).replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
     // Eine Seite der Mitgliederliste → [{ id, name, role, credits }] (ohne DOM, damit auch im Test lesbar)
@@ -9634,24 +9762,25 @@ details.lwp-da-sec summary{cursor:pointer}
         for (const m of members) { c[m.id] = m.credits; s.names[m.id] = m.name; if (m.role !== undefined) s.roles[m.id] = m.role; }
         for (const id of Object.keys(s.names)) if (!(id in c)) { delete s.names[id]; delete s.roles[id]; } // ausgetreten
         const last = s.snaps[s.snaps.length - 1];
-        if (last && now - last.t < ACT_SAME) s.snaps.pop();
+        if (last && actDay(last.t) === actDay(now)) s.snaps.pop();
         s.snaps.push({ t: now, c });
         s.snaps = s.snaps.filter((x) => now - x.t <= ACT_KEEP);
         return s;
     }
-    const actDue = (state, now = Date.now()) => !state || !state.snaps.length || now - state.snaps[state.snaps.length - 1].t >= ACT_SAME;
+    const actDue = (state, now = Date.now()) => !state || !state.snaps.length || (now - state.snaps[state.snaps.length - 1].t >= ACT_MIN && actDay(state.snaps[state.snaps.length - 1].t) !== actDay(now));
     // Einstufen: ✅ verdient, ⚠️ sehr wenig (unter 10 % des mittleren Aktiven), 🛑 nichts verdient, ❔ neu / noch kein Vergleich
     function actClassify(state, now = Date.now()) {
         if (!state || !state.snaps.length) return [];
         const cur = state.snaps[state.snaps.length - 1];
         const older = state.snaps.slice(0, -1);
-        const ref = [...older].reverse().find((x) => cur.t - x.t >= ACT_WEEK) || older.find((x) => cur.t - x.t >= ACT_SAME) || null;
+        const ref = [...older].reverse().find((x) => cur.t - x.t >= ACT_WEEK) || older.find((x) => cur.t - x.t >= ACT_MIN) || null;
         const rows = Object.keys(cur.c).map((id) => {
             const r = { id, name: state.names[id] || `#${id}`, role: (state.roles || {})[id] || '', credits: cur.c[id], level: 'unk', perDay: null, days: null };
-            if (!ref) { r.why = 'Vergleich ab morgen'; return r; }
+            if (!ref) { r.why = older.length ? 'Vergleich in ein paar Stunden' : 'Vergleich ab morgen'; return r; }
             if (!(id in ref.c)) { r.why = 'neu im Verband'; return r; }
             r.days = Math.round((cur.t - ref.t) / 86400000 * 10) / 10;
             r.perDay = Math.max(0, cur.c[id] - ref.c[id]) / ((cur.t - ref.t) / 86400000);
+            if (!r.perDay && cur.t - ref.t < ACT_SAME) { r.why = `noch nichts seit ${Math.round((cur.t - ref.t) / 3600000)} Std.`; r.perDay = null; return r; }
             r.level = r.perDay > 0 ? 'ok' : 'bad';
             return r;
         });
@@ -9714,9 +9843,9 @@ details.lwp-da-sec summary{cursor:pointer}
     }
     // Hauptseite: einmal am Tag still weitermessen, aber nur wenn die Übersicht schon benutzt wird
     function initAllianceActivityAuto() {
-        const st = GM_getValue(ACT_KEY, null);
-        if (!st || !actDue(st)) return;
-        setTimeout(() => actMeasure().catch(() => null), 30000);
+        const run = () => { const st = GM_getValue(ACT_KEY, null); if (st && actDue(st)) actMeasure().catch(() => null); };
+        setTimeout(run, 30000);
+        setInterval(run, 60 * 60000); // Spiel bleibt oft über Nacht offen → stündlich schauen, ob ein neuer Tag fällig ist
     }
     function initAllianceActivity() {
         const table = document.querySelector('table');
@@ -9739,7 +9868,7 @@ details.lwp-da-sec summary{cursor:pointer}
             const tr = rows.map((r) => `<tr><td>${SYM[r.level]}</td><td><a href="/profile/${esc(r.id)}">${esc(r.name)}</a>${online && online.has(r.id) ? ' <span title="gerade online">🟢</span>' : ''}</td>
                 <td style="color:#666">${esc(r.role)}</td><td style="text-align:right">${r.perDay === null ? esc(r.why || '') : `${fmt(r.perDay)}/Tag`}</td><td style="color:#666">${r.days ? `über ${String(r.days).replace('.', ',')} Tage` : ''}</td></tr>`).join('');
             out.innerHTML = `<p style="margin:8px 0 4px"><b>${SYM.ok} ${n.ok} aktiv · ${SYM.warn} ${n.warn} wenig · ${SYM.bad} ${n.bad} inaktiv · ${SYM.unk} ${n.unk} unklar</b>
-                <span style="color:#666">– gemessen seit ${esc(since)}, ${state.snaps.length} Messung(en)${syncCfg().token ? ' (alle Geräte)' : ' auf diesem Gerät'}</span></p>
+                <span style="color:#666">– gemessen seit ${esc(since)}, ${state.snaps.length} Messung(en), letzte ${esc(new Date(state.snaps[state.snaps.length - 1].t).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))}${syncCfg().token ? ' (alle Geräte)' : ' auf diesem Gerät'}</span></p>
                 <p style="margin:0 0 6px;color:#666">Credits/Tag = verdiente Credits seit der Vergleichsmessung. ${SYM.warn} = unter 10 % eines mittleren Aktiven.</p>
                 <button type="button" class="btn btn-default btn-xs" data-act="copy">📋 Namen der Aktiven kopieren (${n.ok + n.warn})</button>
                 <table class="table table-condensed" style="margin-top:6px"><thead><tr><th></th><th>Name</th><th>Rolle</th><th style="text-align:right">Credits</th><th></th></tr></thead><tbody>${tr}</tbody></table>`;
