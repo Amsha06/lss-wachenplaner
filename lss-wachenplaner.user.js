@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.60.0
+// @version      0.61.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -7215,11 +7215,13 @@ details.lwp-da-sec summary{cursor:pointer}
     }
     // --- Rettungsdienst als Empfehlung (v0.55, Wunsch des Spielers) ---
     // Was ein Fahrzeugtyp für Patienten leistet: r = Transport (RTW), n = Notarzt, h = Hubschrauber
-    const EMS_GIVES = { 28: { r: 1 }, 38: { r: 1 }, 58: { r: 1 }, 73: { r: 1 }, 74: { r: 1, n: 1 }, 97: { r: 1, n: 1 }, 29: { n: 1 }, 31: { h: 1 }, 157: { h: 1 } };
-    const EMS_CLASS = { rtw: 28, any_rtw: 28, nef: 29, nef_only: 29, naw: 74, rth_only: 31 };
+    // GRTW (73): Standardmodus im Spiel = 7 Leichtverletzte ohne Notarzt (geprüft 25.12.2026: vehicle_mode 0 vorgewählt; Modus 1 = 3 mit Notarzt)
+    const GRTW_SEATS = 7;
+    const EMS_GIVES = { 28: { r: 1 }, 38: { r: 1 }, 58: { r: 1 }, 73: { r: GRTW_SEATS }, 74: { r: 1, n: 1 }, 97: { r: 1, n: 1 }, 29: { n: 1 }, 31: { h: 1 }, 157: { h: 1 } };
+    const EMS_CLASS = { rtw: 28, any_rtw: 28, nef: 29, nef_only: 29, naw: 74, rth_only: 31, grtw: 73, grtw0: 73 };
     const EMS_EXTRA = new Set(['kdow_lna', 'kdow_orgl', 'gw_san', 'seg_elw', 'elw_seg', 'mtw']); // dürfen in einem MANV-Knopf mitfahren
     const EMS_KEYS = ['r', 'n', 'h'];
-    // Knopf nur für den Rettungsdienst? → { types: {typ: n}, extra } sonst null. ITW und GRTW bleiben draußen (die wählt der Spieler gezielt).
+    // Knopf nur für den Rettungsdienst? → { types: {typ: n}, extra } sonst null. Der ITW bleibt draußen (den wählt der Spieler gezielt).
     function emsButton(a) {
         const types = {};
         let extra = 0;
@@ -7231,7 +7233,7 @@ details.lwp-da-sec summary{cursor:pointer}
         }
         for (const [key, n] of Object.entries(a.vehicle_types || {})) {
             if (!Number(n)) continue;
-            const t = aaoTypeKeyIds(key).find((x) => [28, 29, 31, 74].includes(x));
+            const t = aaoTypeKeyIds(key).find((x) => [28, 29, 31, 73, 74].includes(x));
             if (!t) return null;
             types[t] = (types[t] || 0) + Number(n);
         }
@@ -7259,28 +7261,37 @@ details.lwp-da-sec summary{cursor:pointer}
     function emsPicks(need, open, aaos, free, lead = []) {
         const led = new Set(lead);
         const stock = free ? { ...free } : null;
+        let grtwFree = 1; // Fahrzeugliste unbekannt → höchstens einer (das Spiel erlaubt nur 1 je 15–20 Rettungswachen)
         const btns = aaos.map((a) => ({ a, b: emsButton(a) })).filter((x) => x.b).sort((x, y) => String(x.a.caption).localeCompare(String(y.a.caption), 'de', { numeric: true }));
         const left = { ...need };
         const picks = [];
         let manv = 0;
+        let light = Math.max(0, need.r - need.n); // Leichtverletzte: nur die dürfen in den GRTW
         while (sumVals(left) && picks.length < 200) {
             let best = null;
             let twice = null;
             for (const { a, b } of btns) {
-                const types = Object.fromEntries(Object.entries(b.types).map(([t, n]) => [t, stock ? Math.min(n, stock[t] || 0) : n]));
+                const types = Object.fromEntries(Object.entries(b.types).map(([t, n]) => [t, stock ? Math.min(n, stock[t] || 0) : t === '73' ? Math.min(n, grtwFree) : n]));
                 const sup = emsSupply(types);
+                const grtw = Math.min(sup.r, GRTW_SEATS * (types[73] || 0));
+                if (grtw && Math.min(light, left.r) < 5) continue; // lohnt erst ab 5 Leichtverletzten
+                sup.r -= Math.max(0, grtw - light);
                 let gain = 0;
                 let over = 0.2 * (open >= 5 && !manv ? 0 : b.extra); // LNA, OrgL … im ersten MANV-Knopf erwünscht, danach leicht überzählig
                 for (const k of EMS_KEYS) { const g = Math.min(left[k], sup[k]); gain += g; over += 0.5 * (sup[k] - g); }
-                const score = gain / (1 + over);
+                // Voller GRTW: 1 Fahrzeug statt 7 RTW → bevorzugt
+                let score = (gain / (1 + over)) * (grtw && light >= grtw && left.r >= grtw ? 1.5 : 1);
+                if (open >= 5 && left.r >= 5 && !led.has('kdow_lna') && emsLeadOf(a).includes('kdow_lna')) score += 1000; // ab 5 Patienten zuerst der LNA
                 if (!gain) continue;
-                const x = { a, types, sup, score, extra: b.extra };
+                const x = { a, types, sup, score, grtw: Math.min(grtw, light), extra: b.extra };
                 if (emsLeadOf(a).some((c) => led.has(c))) { if (!twice || score > twice.score + 1e-9) twice = x; } else if (!best || score > best.score + 1e-9) best = x;
             }
             best = best || twice;
             if (!best) break;
             for (const k of EMS_KEYS) left[k] = Math.max(0, left[k] - best.sup[k]);
             if (stock) for (const [t, n] of Object.entries(best.types)) stock[t] = (stock[t] || 0) - n;
+            light -= best.grtw;
+            grtwFree -= best.types[73] || 0;
             if (best.extra) manv++;
             for (const c of emsLeadOf(best.a)) led.add(c);
             picks.push(best);
@@ -7297,7 +7308,7 @@ details.lwp-da-sec summary{cursor:pointer}
         const names = { r: 'RTW', n: 'NEF', h: 'RTH' };
         const txt = (o) => EMS_KEYS.filter((k) => o[k]).map((k) => `${o[k]}× ${names[k]}`).join(' · ');
         if (!need.open && !sumVals(need.rest)) return '';
-        const tip = 'Je unbehandeltem Patienten 1 RTW, NEF und RTH nach Wahrscheinlichkeit des Einsatzes geschätzt. Anfahrende Rettungsmittel sind abgezogen, ein NAW zählt als RTW + NEF.';
+        const tip = 'Je unbehandeltem Patienten 1 RTW, NEF und RTH nach Wahrscheinlichkeit des Einsatzes geschätzt. Anfahrende Rettungsmittel sind abgezogen, ein NAW zählt als RTW + NEF, ein GRTW als 7 RTW für Leichtverletzte.';
         if (!sumVals(need.rest)) return infoChip('ok', '🚑 Rettungsdienst reicht (fährt schon an)', tip);
         const miss = txt(plan.missing);
         return infoChip(miss ? 'bad' : 'warn', `🚑 noch <b>${txt(need.rest)}</b>${plan.picks.length ? ` → ${aaoPickChips(plan.picks)}` : ''}${miss ? ` · ${listed ? 'nicht frei in der Fahrzeugliste' : 'kein Knopf für'}: ${miss}` : ''}${plan.tip ? ' · 💡 ein AAO-Knopf nur mit 10 RTW spart Klicks' : ''}`, tip);
