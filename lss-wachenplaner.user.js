@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.57.0
+// @version      0.58.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -2172,7 +2172,7 @@
 .lwp-modal{top:1%;bottom:1%;overflow:auto}
 .lwp-modal .lwp-scroll{flex:none;overflow:visible}
 }
-.lwp-aao-pick,.lwp-care-pick,.lwp-ems-pick{outline:5px solid #1565c0 !important;outline-offset:2px;box-shadow:0 0 0 2px #fff inset,0 0 10px 2px rgba(21,101,192,.7) !important;position:relative;z-index:1}
+.lwp-aao-pick,.lwp-care-pick,.lwp-ems-pick{outline:3px solid #1565c0 !important;outline-offset:-3px;box-shadow:0 0 0 4px #fff inset !important;padding-left:7px !important;padding-right:7px !important}
 .lwp-aao-hint .lwp-line{font-size:13px;border-left-width:5px;padding:6px 10px;box-shadow:0 1px 2px rgba(0,0,0,.08)}
 .lwp-aao-hint .lwp-sym{font-size:18px;line-height:1}
 .lwp-aao-chip{display:inline-block;padding:2px 8px;border-radius:4px;font-weight:700;font-size:13.5px;box-shadow:0 0 0 1px rgba(0,0,0,.25)}
@@ -4355,6 +4355,7 @@ details.lwp-da-sec summary{cursor:pointer}
             if (t.matches('[data-lwp-crewunder]')) { ov.crewFilter = { under: t.checked }; renderOverview(); return; }
             if (t.matches('[data-lwp-aaosearch]')) { ov.aaoSearch = t.value; renderOverview(); return; }
             if (t.matches('[data-lwp-aaoseen]')) { ov.aaoSeenOnly = t.checked; renderOverview(); return; }
+            if (t.matches('[data-lwp-aaoswap]')) { setSyncedSetting(AAO_SWAP_KEY, Number(t.value)); aaoSwapLoad(); if (ov.aao && !ov.aao.error) loadAao(ov.el.querySelector('[data-lwp-aaoload]')); return; }
             if (t.matches('[data-lwp-lvltype]')) { ov.lvlFilter = { type: t.value }; renderOverview(); return; }
             if (t.matches('[data-lwp-ovtype]')) ov.filter.type = t.value;
             else if (t.matches('[data-lwp-ovopen]')) ov.filter.onlyOpen = t.checked;
@@ -6338,7 +6339,15 @@ details.lwp-da-sec summary{cursor:pointer}
     const AAO_COST_OWN = 0.25;
     const AAO_COST_FOREIGN = 0.45;
     const AAO_COST_SPECIAL = 1;
-    const AAO_SWAP_MAX = 4; // so viele Fahrzeuge mehr darf ein großer Knopf je gespartem Druck kosten (B3 statt B2 + B1)
+    // So viele Fahrzeuge mehr darf ein großer Knopf je gespartem Druck kosten (B3 statt B2 + B1) – einstellbar im Reiter AAO (v0.58)
+    const AAO_SWAP_KEY = 'lwp_aaoswap';
+    const AAO_SWAP_CHOICES = [[0, 'Wenig Fahrzeuge'], [4, 'Ausgewogen'], [8, 'Wenig Klicks']];
+    let aaoSwapMax = 4;
+    function aaoSwapLoad() {
+        const v = GM_getValue(AAO_SWAP_KEY, 4);
+        aaoSwapMax = AAO_SWAP_CHOICES.some(([n]) => n === v) ? v : 4;
+        return aaoSwapMax;
+    }
     // Lieber „fehlt“ melden als diesen Knopf nennen, wenn fremde/überzählige Fahrzeuge den Nutzen überwiegen: ganzer THW-Zug
     // für ein Räumgerät ist ok, der gemischte B4 (Feuerwehr + Polizei, 26 Fahrzeuge) für zwei Polizeimotorräder nicht.
     const AAO_LIMIT_OWN = 0.07;
@@ -6421,7 +6430,7 @@ details.lwp-da-sec summary{cursor:pointer}
                     steps = rest;
                 }
             }
-            // Größerer Knopf statt mehrerer kleiner (v0.57: B3 statt B2 + B1): spart Drücke, höchstens AAO_SWAP_MAX Fahrzeuge mehr
+            // Größerer Knopf statt mehrerer kleiner (v0.57: B3 statt B2 + B1): spart Drücke, höchstens aaoSwapMax Fahrzeuge mehr
             // je gespartem Druck, danach fehlt nichts zusätzlich und es kommen keine fremden oder Notlösungs-Fahrzeuge dazu
             const rate = (list) => {
                 const m = want.slice();
@@ -6451,8 +6460,8 @@ details.lwp-da-sec summary{cursor:pointer}
                         if (save < 1) continue;
                         const to = rate(list);
                         const more = to.sent - now.sent;
-                        if (more > AAO_SWAP_MAX * save || to.foreign > now.foreign || to.special > now.special) continue;
-                        const score = more - AAO_SWAP_MAX * save;
+                        if (more > aaoSwapMax * save || to.foreign > now.foreign || to.special > now.special) continue;
+                        const score = more - aaoSwapMax * save;
                         if (!best || score < best.score || (score === best.score && list.length < best.list.length)) best = { list, score };
                     }
                 }
@@ -6582,12 +6591,15 @@ details.lwp-da-sec summary{cursor:pointer}
     }
 
     async function analyzeAao(aaosIn, missions, ownedTypes, typeClasses, onStep, seen = {}, catalog = null, tractors = {}) {
+        aaoSwapLoad();
         const aaos = aaosIn.map((a) => aaoWithTractors(a, tractors));
+        const usage = new Map(aaos.map((a) => [a, { a, missions: 0, seen: 0, need: 0 }])); // wie oft jeder Knopf vorgeschlagen wird
         const provCache = new Map();
         const provOf = (a) => { if (!provCache.has(a)) provCache.set(a, aaoProvides(a, typeClasses)); return provCache.get(a); };
         const ownedCache = {};
         const owned = (r) => (r in ownedCache ? ownedCache[r] : (ownedCache[r] = reqOwned(r, ownedTypes, typeClasses)));
         const rows = [];
+        const needed = new Set(); // alles, was mögliche Einsätze verlangen
         // Viele Varianten verlangen exakt dasselbe → jede Kombination nur einmal rechnen
         const comboCache = new Map();
         const comboFor = (must) => {
@@ -6617,6 +6629,12 @@ details.lwp-da-sec summary{cursor:pointer}
                 if (g.names.length < 3) g.names.push(m.name);
             }
             const prov = combo.picks.reduce((p, a) => addProv(p, provOf(a)), {});
+            // Nutzen je Knopf: wie im Einsatzfenster mit „vielleicht“-Fahrzeugen, ohne RTW
+            const all = { ...must };
+            for (const [r, n] of Object.entries(maybe || {})) if (owned(r)) all[r] = n;
+            for (const r of HINT_SKIP) delete all[r];
+            for (const a of new Set(comboFor(all).picks)) { const u = usage.get(a); u.missions++; u.seen += seen[m.id] || 0; }
+            for (const r of Object.keys(all)) needed.add(r);
             rows.push({ m, must, maybe, combo, level, seen: seen[m.id] || 0, maybeMissing: aaoMissing(maybe, prov) });
         }
         const wo = typesWithoutAao(aaos, ownedTypes, typeClasses, catalog);
@@ -6654,7 +6672,11 @@ details.lwp-da-sec summary{cursor:pointer}
         });
         const suggestions = Object.entries(gapReqs).sort((a, b) => b[1].seen - a[1].seen || b[1].missions - a[1].missions)
             .map(([r, g]) => ({ r, ...g, s: aaoStyleSuggestion(r, aaos, provOf) }));
-        return { rows, suggestions, combos, noAao, noAaoNotNeeded, unknownTypes };
+        // Rettungsdienst- und Betreuungsknöpfe werden getrennt vorgeschlagen (🚑/🏕️) → hier nicht als „ungenutzt“ zählen
+        const use = [...usage.values()].map((u) => ({ id: u.a.id, caption: u.a.caption, missions: u.missions, seen: u.seen,
+            extra: !!(emsButton(u.a) || careButton(u.a)), asked: Object.keys(provOf(u.a)).some((r) => needed.has(r)) }))
+            .sort((x, y) => y.seen - x.seen || y.missions - x.missions);
+        return { rows, use, suggestions, combos, noAao, noAaoNotNeeded, unknownTypes };
     }
 
     // --- Reiter „AAO“ ---------------------------------------------------------------------------------
@@ -6684,11 +6706,31 @@ details.lwp-da-sec summary{cursor:pointer}
         renderOverview();
     }
 
+    // Abschnitt „Nutzen deiner AAO“: oft / selten / nie vorgeschlagen
+    function aaoUsageHtml(use, hasSeen) {
+        const list = (use || []).filter((u) => !u.extra);
+        if (!list.length) return statusLine('unk', 'Noch keine Auswertung.');
+        const cnt = (u) => `${esc(u.caption)} <span class="lwp-sub">(${pl(u.missions, 'Einsatz', 'Einsätze')}${hasSeen ? `, ${u.seen}× bei dir` : ''})</span>`;
+        const used = list.filter((u) => u.missions);
+        const rare = used.filter((u) => u.missions <= 5);
+        const none = list.filter((u) => !u.missions);
+        const covered = none.filter((u) => u.asked);
+        const never = none.filter((u) => !u.asked);
+        const names = (l) => esc(l.map((u) => u.caption).join(', '));
+        return statusLine('ok', `<b>Am meisten gebraucht:</b> ${used.slice(0, 10).map(cnt).join(' · ')}`)
+            + (rare.length ? statusLine('warn', `<b>Selten (höchstens 5 Einsätze):</b> ${rare.map(cnt).join(' · ')}`) : '')
+            + (covered.length ? statusLine('warn', `<b>Nie vorgeschlagen, andere Knöpfe passen besser:</b> ${names(covered)}`) : '')
+            + (never.length ? statusLine('unk', `<b>Verlangt kein Einsatz, den du mit deinen Fahrzeugen bekommen kannst:</b> ${names(never)}`) : '')
+            + `<p class="lwp-sub">Nur ein Hinweis: Knöpfe für Wasser, Nachforderungen oder Verbandseinsätze können trotzdem nützlich sein. Reine Rettungsdienst- und Betreuungsknöpfe sind nicht aufgeführt (${list.length} von ${use.length} bewertet).</p>`;
+    }
+    const aaoSwapSelect = () => `<label class="lwp-sub" style="font-weight:normal;margin:0" title="Wie viele Fahrzeuge mehr ein größerer Knopf kosten darf, um einen Klick zu sparen">Vorschlag:
+        <select class="form-control input-sm" data-lwp-aaoswap style="display:inline-block;width:auto">${AAO_SWAP_CHOICES.map(([n, t]) => `<option value="${n}"${n === aaoSwapLoad() ? ' selected' : ''}>${t} (${n ? `bis ${n} mehr je Klick` : 'keine mehr'})</option>`).join('')}</select></label>`;
+
     function renderAaoTab() {
         const a = ov.aao;
         const loadBtn = `<button class="btn btn-default btn-sm" data-lwp-aaoload>🚨 AAO prüfen${a && a.ts ? ' (neu)' : ''}</button>`;
         if (!a) return `<div class="lwp-scroll" style="padding-top:10px"><p class="lwp-empty">Vergleicht deine AAO-Knöpfe mit den Anforderungen aller Einsätze, die du mit deinen Fahrzeugen bekommen kannst.
-            Liest nur – legt keine AAO an und alarmiert nichts.</p>${loadBtn}</div>`;
+            Liest nur – legt keine AAO an und alarmiert nichts.</p>${loadBtn} ${aaoSwapSelect()}</div>`;
         if (a.error) return `<div class="lwp-scroll" style="padding-top:10px">${statusLine('unk', `AAO-Prüfung nicht möglich: ${esc(a.error)}`)}${loadBtn}</div>`;
         const reqName = (r) => (AAO_REQ[r] ? AAO_REQ[r].label : r);
         const missTxt = (miss) => Object.entries(miss).map(([r, n]) => `${n}× ${reqName(r)}`).join(', ');
@@ -6716,7 +6758,7 @@ details.lwp-da-sec summary{cursor:pointer}
         return `<div class="lwp-scroll" style="padding-top:10px">
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
                 <span>${SYM.ok} ${cnt('ok')} mit einem Knopf · ${SYM.warn} ${cnt('warn')} mit mehreren Knöpfen/Drücken · ${SYM.bad} ${cnt('bad')} mit Fahrzeugart ohne passenden Knopf</span>
-                <span style="margin-left:auto">${loadBtn}</span>
+                <span style="margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap">${aaoSwapSelect()}${loadBtn}</span>
             </div>
             ${section('aaonew', `${SYM.bad} Fehlende AAO-Einträge (${a.suggestions.length})`, sugg || statusLine('ok', 'Jede verlangte Fahrzeugart hat einen Knopf.'))}
             ${section('aaocombo', `💡 Häufige Kombinationen – eigener Knopf? (${(a.combos || []).length})`, (a.combos || []).map((c) => statusLine('warn',
@@ -6724,6 +6766,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 + `Vorschlag: Spalte ${c.column} · <span style="display:inline-block;padding:0 6px;border-radius:3px;background:#${esc(c.color)};color:${aaoTextColor(c.color)}">${esc(c.caption)}</span>`
                 + ` · ${esc([...Object.entries(c.classes).map(([k, n]) => `${aaoClassLabel(k)} ${n}`), ...Object.entries(c.types).map(([k, n]) => `${aaoTypeKeyIds(k).map((t) => (ov.catalog.vehicles[t] || {}).caption || t).join('/')} ${n}`)].join(', '))}`)).join('')
                 || statusLine('ok', 'Keine Kombination kommt oft vor.'), false)}
+            ${section('aaouse', `📊 Nutzen deiner AAO (${(a.use || []).filter((u) => !u.extra && !u.missions).length} nie vorgeschlagen)`, aaoUsageHtml(a.use, hasSeen), false)}
             ${section('aaotypes', `🚒 Fahrzeuge ohne Knopf (${a.noAao.length})`, (noAao || statusLine('ok', 'Alle deine Fahrzeugtypen kommen in einer AAO vor (Zugfahrzeuge über ihre Anhänger).')) + unk, !!a.noAao.length)}
             <p class="lwp-sub">👁️ ${hasSeen ? `${a.seenTotal} Einsätze seit ${new Date(a.seenSince).toLocaleDateString('de-DE')} mitgezählt – Vorschläge danach sortiert.` : `Noch zu wenige Einsätze mitgezählt (${a.seenTotal || 0}/30) – der Wachenplaner zählt, solange die Hauptseite offen ist.`}</p>
             ${section('aaomis', `🚨 Einsätze (${a.rows.length} möglich)`, (hasSeen ? `<label style="font-weight:normal"><input type="checkbox" data-lwp-aaoseen${seenOnly ? ' checked' : ''}> nur Einsätze, die bei dir schon vorkamen</label>` : '') + `<input type="search" class="form-control input-sm" data-lwp-aaosearch placeholder="Einsatz suchen (leer = nur Einsätze, die mehr als einen Knopf brauchen)" value="${esc(ov.aaoSearch || '')}" style="margin:4px 0 8px">`
@@ -7441,6 +7484,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 !typeId ? 'Hilfe-Link mit Einsatztyp fehlt' : 'AAO-Knöpfe (#mission-aao-group) fehlen');
         }
         if (!typeId) return;
+        aaoSwapLoad();
         const overlay = decodeURIComponent((href.match(/additive_overlays=([^&#]*)/) || [])[1] || '');
         learnTypeClasses(document); // nebenbei: Fahrzeugtyp → AAO-Klassen aktuell halten
         let m;
@@ -7510,7 +7554,19 @@ details.lwp-da-sec summary{cursor:pointer}
                 pbox.style.display = pbox.innerHTML ? '' : 'none'; // z. B. nur Personal-Vorgabe und genug Leute → kein leerer Kasten
             };
             draw();
-            const timer = setInterval(() => { if (!pbox.isConnected) clearInterval(timer); else if (!document.hidden) draw(); }, 2000);
+            // Nur neu rechnen, wenn sich im Fenster etwas geändert hat (v0.58), zur Sicherheit spätestens alle 20 s
+            let dirty = false;
+            let idle = 0;
+            const mo = new MutationObserver(() => { dirty = true; });
+            mo.observe(document.body, { childList: true, characterData: true, subtree: true });
+            const timer = setInterval(() => {
+                if (!pbox.isConnected) { clearInterval(timer); mo.disconnect(); return; }
+                if (document.hidden || (!dirty && ++idle < 10)) return;
+                dirty = false;
+                idle = 0;
+                draw();
+                mo.takeRecords(); // eigene Änderungen zählen nicht
+            }, 2000);
             const ph = document.querySelector('#mission-aao-group');
             if (ph && ph.parentNode) ph.parentNode.insertBefore(pbox, ph);
             else (document.querySelector('#missing_text') || document.body).insertAdjacentElement('beforebegin', pbox);
@@ -8379,7 +8435,7 @@ details.lwp-da-sec summary{cursor:pointer}
     const SYNCMETA_KEY = 'lwp_syncmeta'; // { items: { "b:123": ts, "t:abc": ts, "s:lwp_crewwish": ts } }
     const SYNC_FILE = 'lwp-sync.json';
     const SYNC_DESC = 'LSS Wachenplaner Abgleich (nicht löschen)';
-    const SYNC_SETTINGS = ['lwp_crewwish', 'lwp_suggest_ignore'];
+    const SYNC_SETTINGS = ['lwp_crewwish', 'lwp_suggest_ignore', 'lwp_aaoswap'];
     const SYNC_MIN_GAP = 60 * 1000; // Holen höchstens jede Minute (außer nach eigener Änderung / Knopf)
 
     const syncCfg = () => GM_getValue(SYNCCFG_KEY, {}) || {};
@@ -9419,15 +9475,27 @@ details.lwp-da-sec summary{cursor:pointer}
         else if (cap.dataset.lwpCap) { delete cap.dataset.lwpCap; cap.removeAttribute('title'); }
     }
 
+    // Stand eines Einsatzes als Symbol (nie nur Farbe). Farbe des Spiels: rot = unbearbeitet, gelb = bearbeitet (jemand vor Ort),
+    // grün = in Durchführung (Bezeichnungen der Spiel-Filter, geprüft 25.12.2026). mine = eigene Fahrzeuge alarmiert.
+    function callState(color, mine, missing) {
+        if (color === 'green') return ['✅', 'In Durchführung – alles Nötige ist da'];
+        if (missing && (mine || color === 'yellow')) return ['⚠️', 'Es fehlt noch etwas'];
+        if (color === 'yellow') return ['⏳', 'In Bearbeitung'];
+        if (color === 'red') return mine ? ['⏳', 'Fahrzeuge von dir alarmiert, noch nicht in Durchführung'] : ['🛑', 'Von dir noch nichts alarmiert'];
+        return ['❔', 'Stand unbekannt'];
+    }
+
     async function initCallList() {
         const root = document.getElementById('missions');
         if (!root || document.getElementById('lwp-calllist') || await lssmModuleActive('extendedCallList')) return;
         const missions = await missionCache().catch(() => ({}));
-        const cfg = Object.assign({ sort: 'spiel', compact: false, ally: '' }, GM_getValue(CALLLIST_KEY, {}));
+        const cfg = Object.assign({ sort: 'spiel', compact: false, ally: '', head: false }, GM_getValue(CALLLIST_KEY, {}));
         const bars = new Map(); // Einsatz-ID → Messpunkte
 
         const style = document.createElement('style');
         style.textContent = `.missionSideBarEntry.lwp-cl-hide{display:none!important}
+            .lwp-cl-state{margin-right:4px;font-size:14px;cursor:help}
+            #missions-panel-head.lwp-head-off,#missions .mission-sorting.lwp-sort-off{display:none!important}
             .missionSideBarEntry.lwp-cd-hot>.panel{outline:2px solid #d9534f;outline-offset:-2px}
             .missionSideBarEntry.lwp-cd-hot .lwp-cl{color:#d9534f;font-weight:bold}
             .lwp-cl{font-size:11px;margin-left:4px;color:#888;white-space:nowrap}
@@ -9447,14 +9515,15 @@ details.lwp-da-sec summary{cursor:pointer}
 
         const bar = document.createElement('div');
         bar.id = 'lwp-calllist';
-        bar.style.cssText = 'display:flex;gap:6px;align-items:center;margin:4px 0;font-size:12px';
+        bar.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:4px 0;font-size:12px';
         bar.innerHTML = `<span title="Wachenplaner">📋</span>
             <select class="form-control input-sm" style="width:auto;height:24px;padding:0 4px" title="Sortierung der Einsatzliste">
               <option value="spiel">Sortierung: Spiel</option><option value="credits">💰 Credits zuerst</option><option value="neu">🆕 Neueste zuerst</option></select>
             <button type="button" class="btn btn-xs btn-default" title="Nur Kopfzeilen der Einsätze zeigen">▭ Kompakt</button>
             <select class="form-control input-sm" data-lwp-ally style="width:auto;height:24px;padding:0 4px" title="Nur Verbandseinsätze filtern (eigene bleiben immer sichtbar)">
               <option value="">🤝 Verband: alle</option><option value="ohne">🤝 Verband: ohne mich</option><option value="5000">🤝 Verband: ab 5.000</option><option value="10000">🤝 Verband: ab 10.000</option><option value="20000">🤝 Verband: ab 20.000</option></select>
-            <button type="button" class="btn btn-xs btn-default" data-lwp-swsig title="Ton bei neuem Sprechwunsch (Browser-Meldung, wenn der Tab im Hintergrund ist)"></button>`;
+            <button type="button" class="btn btn-xs btn-default" data-lwp-swsig title="Ton bei neuem Sprechwunsch (Browser-Meldung, wenn der Tab im Hintergrund ist)"></button>
+            <button type="button" class="btn btn-xs btn-default" data-lwp-head></button>`;
         root.insertAdjacentElement('beforebegin', bar);
         const sel = bar.querySelector('select');
         const ally = bar.querySelector('[data-lwp-ally]');
@@ -9466,7 +9535,28 @@ details.lwp-da-sec summary{cursor:pointer}
         const applyCompact = () => { document.body.classList.toggle('lwp-compact', cfg.compact); btn.classList.toggle('active', cfg.compact); btn.textContent = cfg.compact ? '▭ Kompakt ✅' : '▭ Kompakt'; };
         applyCompact();
         btn.addEventListener('click', () => { cfg.compact = !cfg.compact; save(); applyCompact(); refresh(); });
-        sel.addEventListener('change', () => { cfg.sort = sel.value; save(); refresh(); });
+        sel.addEventListener('change', () => { cfg.sort = sel.value; save(); applyHead(); refresh(); });
+        // Leiste des Spiels (Tempo, Filter, Suche) einklappen; seine Sortierung nur zeigen, wenn „Sortierung: Spiel“ gewählt ist.
+        // Eingeklappt sagt der Knopf, ob dort etwas ausgeblendet, gesucht oder das Tempo angehalten ist – sonst fehlten Einsätze ohne Hinweis.
+        const headBtn = bar.querySelector('[data-lwp-head]');
+        const applyHead = () => {
+            const head = document.getElementById('missions-panel-head');
+            headBtn.style.display = head ? '' : 'none';
+            if (!head) return;
+            head.classList.toggle('lwp-head-off', !cfg.head);
+            const srt = head.querySelector('.mission-sorting');
+            if (srt) srt.classList.toggle('lwp-sort-off', cfg.sort !== 'spiel');
+            const off = [...head.querySelectorAll('.mission_selection.btn-danger')].map((a) => a.getAttribute('title') || a.dataset.originalTitle || '').filter(Boolean);
+            const q = ((head.querySelector('#search_input_field_missions') || {}).value || '').trim();
+            const pause = head.querySelector('#mission_speed_pause');
+            const paused = !!pause && getComputedStyle(pause).display !== 'none';
+            const txt = `${cfg.head ? '▾' : '▸'} Filter${off.length ? ` (${off.length} aus)` : ''}${q ? ' 🔎' : ''}${paused ? ' ⏸️' : ''}`;
+            if (headBtn.textContent !== txt) headBtn.textContent = txt;
+            const tip = `Leiste des Spiels ${cfg.head ? 'einklappen' : 'zeigen'} (Tempo, Filter, Suche)${off.length ? ` · ausgeblendet: ${off.join(', ')}` : ''}${q ? ` · Suche: ${q}` : ''}${paused ? ' · Einsätze angehalten' : ''}`;
+            if (headBtn.title !== tip) headBtn.title = tip;
+            headBtn.setAttribute('aria-expanded', String(!!cfg.head));
+        };
+        headBtn.addEventListener('click', () => { cfg.head = !cfg.head; save(); applyHead(); });
         const sig = bar.querySelector('[data-lwp-swsig]');
         const applySig = () => { const on = swSignalCfg().on; sig.textContent = on ? '🔔 Ton' : '🔕 Ton'; sig.classList.toggle('active', on); sig.setAttribute('aria-pressed', String(on)); };
         applySig();
@@ -9474,6 +9564,7 @@ details.lwp-da-sec summary{cursor:pointer}
 
         function refresh() {
             const now = Date.now();
+            applyHead();
             for (const e of root.querySelectorAll('.missionSideBarEntry[mission_id]')) {
                 const id = e.getAttribute('mission_id');
                 const cr = missionCredits(missions, e.getAttribute('mission_type_id'), e.getAttribute('data-additive-overlays') || '');
@@ -9495,12 +9586,20 @@ details.lwp-da-sec summary{cursor:pointer}
                 const miss = e.querySelector(`#mission_missing_${id}`);
                 const hot = cdHot(cd, miss ? miss.textContent : '');
                 e.classList.toggle('lwp-cd-hot', hot);
-                const txt = [hot && `⏰ ${fmtSec(cd)} – es fehlt noch`, cr && `💰 ${cr.toLocaleString('de-DE')}`, eta !== null && `⏱ ~${eta} Min.`, pat && `🩺 ${pat}`, pri && `⛓️ ${pri}`].filter(Boolean).join(' · ');
+                const txt = [hot && `⏰ ${fmtSec(cd)} – es fehlt noch`, cr && `💰 ${cr.toLocaleString('de-DE')}`, eta > 0 && `⏱ ~${eta} Min.`, pat && `🩺 ${pat}`, pri && `⛓️ ${pri}`].filter(Boolean).join(' · ');
                 let tag = e.querySelector('.lwp-cl');
                 const cap = e.querySelector(`#mission_caption_${id}`);
                 if (cap) callCaption(cap, id, cfg.compact);
                 if (!tag && cap) { tag = document.createElement('span'); tag.className = 'lwp-cl'; cap.insertAdjacentElement('afterend', tag); }
                 if (tag && tag.textContent !== txt) tag.textContent = txt;
+                // Stand als Symbol vor dem Alarm-Knopf
+                const pan = e.querySelector('.panel');
+                const part = e.querySelector(`#mission_participant_${id}`);
+                const [sym, tip] = callState(((pan && pan.className.match(/mission_panel_(red|yellow|green)/)) || [])[1], !!part && !part.classList.contains('hidden'), !!miss && !!miss.textContent.trim());
+                let st = e.querySelector('.lwp-cl-state');
+                if (!st) { const al = e.querySelector(`#alarm_button_${id}`) || cap; if (al) { st = document.createElement('span'); st.className = 'lwp-cl-state'; al.insertAdjacentElement('beforebegin', st); } }
+                if (st && st.textContent !== sym) st.textContent = sym;
+                if (st && st.title !== tip) { st.title = tip; st.setAttribute('aria-label', tip); }
                 // Sortierung nur optisch
                 const list = e.parentElement;
                 if (cfg.sort !== 'spiel' && list && list.style.display !== 'flex') Object.assign(list.style, { display: 'flex', flexDirection: 'column' });
@@ -9518,9 +9617,10 @@ details.lwp-da-sec summary{cursor:pointer}
         setInterval(() => { if (!document.hidden) refresh(); }, 10000);
         let t = null;
         new MutationObserver((muts) => {
-            if (muts.every((m) => m.target.classList && m.target.classList.contains('lwp-cl'))) return; // eigene Änderung
+            // eigene Änderungen und fremde Klassenwechsel (außer Einsatzfarbe) überspringen
+            if (muts.every((m) => m.target.classList && (m.type === 'attributes' ? !m.target.classList.contains('panel') : /(^| )lwp-cl/.test(m.target.className)))) return;
             if (!t) t = setTimeout(() => { t = null; if (!document.hidden) refresh(); }, 1000);
-        }).observe(root, { childList: true, subtree: true });
+        }).observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
         // Tab im Hintergrund: nichts zeichnen, beim Zurückkehren sofort
         document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
     }
