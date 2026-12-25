@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.67.1
+// @version      0.67.2
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @license      Eigene Lizenz, siehe LICENSE.md
 // @match        https://www.leitstellenspiel.de/
@@ -9614,6 +9614,19 @@ details.lwp-da-sec summary{cursor:pointer}
         return !!cap && norm(name).includes(norm(cap));
     };
 
+    // Eigene Zeile direkt unter dem Einsatznamen (Entstehungszeit links, Anfahrtszeit daneben)
+    function missionHeadRow() {
+        const h1 = document.getElementById('missionH1');
+        let row = document.getElementById('lwp-headrow');
+        if (!row && h1) {
+            row = document.createElement('div');
+            row.id = 'lwp-headrow';
+            row.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin:2px 0 4px';
+            h1.insertAdjacentElement('afterend', row);
+        }
+        return row;
+    }
+
     async function initMissionExtras() {
         const info = document.getElementById('mission_general_info');
         if (!info || await lssmModuleActive('extendedCallWindow')) return;
@@ -9626,11 +9639,11 @@ details.lwp-da-sec summary{cursor:pointer}
         if (gen && h1 && !document.getElementById('lwp-gen')) {
             const s = document.createElement('div');
             s.id = 'lwp-gen';
-            s.style.cssText = 'font-size:12px;color:#888;margin:2px 0 4px';
+            s.style.cssText = 'font-size:12px;color:#888';
             const upd = () => { const t = genTimeText(gen); s.textContent = t ? `🕓 entstanden ${t}` : ''; };
             upd();
             setInterval(upd, 60000);
-            h1.insertAdjacentElement('afterend', s);
+            missionHeadRow().prepend(s);
         }
 
         // Fahrzeugtyp in der Alarmliste (Liste wächst beim Nachladen → beobachten)
@@ -11110,7 +11123,7 @@ details.lwp-da-sec summary{cursor:pointer}
     }
     // ---------------------------------------------------------------
     // Einsatzfenster (v0.62.0) – nur Anzeige, hakt nichts an oder ab
-    // - 🏁 Längste Anfahrt der gewählten Fahrzeuge neben den Alarm-Knöpfen
+    // - 🏁 Längste Anfahrt der gewählten Fahrzeuge oben beim Einsatznamen (v0.67.2, Wunsch vom 25.12.2026)
     // - ⚠️ SLF (Typ 167, höchstens 2 Leute) zählt für AAO als LF → warnen, wenn ein AAO-Knopf eins auswählt
     // Im Spiel geprüft 25.12.2026: Zelle #vehicle_sort_<Fahrzeug> mit sortvalue = Sekunden (198 = „03 Min. 18 Sek.“);
     // noch nicht berechnet = sehr große Zahl
@@ -11132,11 +11145,19 @@ details.lwp-da-sec summary{cursor:pointer}
         const wantTime = featOn('arrival') && !(await lssmModuleActive('extendedCallWindow'));
         const wantSlf = featOn('slf');
         if (!btns || (!wantTime && !wantSlf) || document.getElementById('lwp-arrival')) return;
+        // Zeit: auffällig oben beim Einsatznamen; feste Zeilenhöhe → beim Auswählen springt nichts
         const box = document.createElement('div');
         box.id = 'lwp-arrival';
-        box.style.cssText = 'font-size:12px;margin-bottom:3px';
+        box.style.cssText = 'font-size:16px;font-weight:bold;line-height:1.3;padding:2px 8px;border:2px solid #222;border-radius:4px;background:#fff;color:#222';
+        box.hidden = true;
+        const row = wantTime ? missionHeadRow() : null;
+        if (row) { row.style.minHeight = '30px'; row.append(box); } else btns.insertAdjacentElement('afterbegin', box);
+        // SLF-Warnung bleibt bei den Alarm-Knöpfen
+        const slfBox = document.createElement('div');
+        slfBox.id = 'lwp-slf';
+        slfBox.style.cssText = 'font-size:12px;margin-bottom:3px';
         const cnt = document.getElementById('lwp-selcount');
-        if (cnt) cnt.insertAdjacentElement('afterend', box); else btns.insertAdjacentElement('afterbegin', box);
+        if (cnt) cnt.insertAdjacentElement('afterend', slfBox); else btns.insertAdjacentElement('afterbegin', slfBox);
         const checked = () => [...new Map([...document.querySelectorAll('input.vehicle_checkbox:checked')].map((c) => [c.value, c])).values()];
         const slfIds = () => checked().filter((c) => c.getAttribute('vehicle_type_id') === SLF_TYPE).map((c) => c.value);
         // Merken, welche SLF ein AAO-Knopf dazugeholt hat (selbst angehakte nicht melden)
@@ -11149,25 +11170,19 @@ details.lwp-da-sec summary{cursor:pointer}
             collect();
             click = b && !wanted(b.getAttribute('aao_id')) ? { before: new Set(slfIds()), t: Date.now() } : null;
         }, true);
-        let last = null;
+        const put = (el, txt) => { if (el.textContent !== txt) el.textContent = txt; };
         const draw = () => {
             const sel = checked();
             if (click) { collect(); if (Date.now() - click.t > 1500) click = null; }
             for (const id of byAao) if (!sel.some((c) => c.value === id)) byAao.delete(id);
-            const parts = [];
-            if (wantTime) parts.push(arrivalText(sel.map((c) => {
+            if (wantTime) { put(box, arrivalText(sel.map((c) => {
                 const cell = document.getElementById(`vehicle_sort_${c.value}`);
                 const v = cell ? cell.getAttribute('sortvalue') : null;
                 const tr = c.closest('tr');
                 const a = tr && tr.querySelector('a[href^="/vehicles/"]');
                 return { sec: v ? Number(v) : NaN, name: a ? a.textContent.trim().slice(0, 40) : '' };
-            })));
-            if (byAao.size) parts.push(`⚠️ AAO hat ${byAao.size}× SLF gewählt (nur 2 Leute, ein LF bringt bis zu 9) – bei Bedarf gegen ein LF tauschen`);
-            const txt = parts.filter(Boolean).join('\n');
-            if (txt === last) return;
-            last = txt;
-            box.style.whiteSpace = 'pre-line';
-            box.textContent = txt;
+            }))); box.hidden = !box.textContent; }
+            put(slfBox, byAao.size ? `⚠️ AAO hat ${byAao.size}× SLF gewählt (nur 2 Leute, ein LF bringt bis zu 9) – bei Bedarf gegen ein LF tauschen` : '');
         };
         draw();
         setInterval(() => { if (!document.hidden) draw(); }, 500);
@@ -11334,7 +11349,7 @@ details.lwp-da-sec summary{cursor:pointer}
             const n = expNext(q, id);
             if (n) expGo(n); else bar.remove();
         });
-        h1.insertAdjacentElement('afterend', bar);
+        (document.getElementById('lwp-headrow') || h1).insertAdjacentElement('afterend', bar);
     }
     // ---------------------------------------------------------------
     // Eigener Katalog: liest Fahrzeuge, Erweiterungen und Ausbildungen aus den Seiten des Spiels (reine Funktionen).
