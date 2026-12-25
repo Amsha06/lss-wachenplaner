@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.62.0
+// @version      0.63.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -2313,7 +2313,12 @@ details.lwp-da-sec summary{cursor:pointer}
 .lwp-modal>.lwp-tabpane .lwp-scroll{flex:none;overflow:visible}
 .lwp-card.lwp-dark a{color:#8ab4ff}
 .lwp-card.lwp-dark a:hover{color:#b3ceff}
-.lwp-card.lwp-dark a[data-lwp-tab]{color:#c9cdd3}
+.lwp-card.lwp-dark a[data-lwp-tab],.lwp-card.lwp-dark a[data-lwp-group]{color:#c9cdd3}
+.lwp-card.lwp-dark a[data-lwp-group].is-active{color:#fff}
+.lwp-subtabs{display:flex;flex-wrap:wrap;gap:6px;padding:8px 16px 0}
+.lwp-subtabs .btn{padding:4px 10px}
+.lwp-subtabs .btn[aria-pressed=true]{font-weight:700;text-decoration:underline}
+@media (max-width:760px){.lwp-subtabs{padding:6px 8px 0}}
 .lwp-card.lwp-dark a[data-lwp-tab].active,.lwp-card.lwp-dark .active>a[data-lwp-tab],.lwp-card.lwp-dark a[data-lwp-tab][aria-selected=true]{color:#fff}
 .lwp-card.lwp-dark .btn:not(.btn-success):not(.btn-danger):not(.btn-primary){background:#2d3035;color:#e8e8e8;border-color:#4a4f57}
 .lwp-card.lwp-dark .btn:not(.btn-success):not(.btn-danger):not(.btn-primary):hover{background:#383c42}
@@ -2931,7 +2936,7 @@ details.lwp-da-sec summary{cursor:pointer}
             <div class="lwp-scroll">
                 <table class="lwp-table">
                     <thead><tr><th></th><th>Wache</th><th>Vorlage</th><th>Hinweis</th></tr></thead>
-                    <tbody>${rows || '<tr><td colspan="4"><p class="lwp-empty">Für keinen deiner Wachentypen gibt es eine Vorlage. Leg im Reiter „Vorlagen“ welche an, z. B. mit „Aus meinen Wachen vorschlagen“.</p></td></tr>'}</tbody>
+                    <tbody>${rows || '<tr><td colspan="4"><p class="lwp-empty">Für keinen deiner Wachentypen gibt es eine Vorlage. Leg unter Wachen → „Vorlagen“ welche an, z. B. mit „Aus meinen Wachen vorschlagen“.</p></td></tr>'}</tbody>
                 </table>
             </div>`;
     }
@@ -3274,7 +3279,7 @@ details.lwp-da-sec summary{cursor:pointer}
         return `<h5>🎓 Im Lehrgang – schon jetzt zuweisen <span class="lwp-sub">(${list.length} insgesamt · zählt ab Abschluss)</span></h5>
             ${list.slice(0, n).map((g) => statusLine('wip', `${stationLink(g.b)} · ${esc(g.cap)}: ${g.inKurs} im Lehrgang${(() => { const e = kursEnd(g.b.id, g.key); return e ? ` (fertig ${esc(fmtDate(e))})` : ''; })()} – zuweisen bei ${vehNames(g.fixes)}`,
                 g.fixes.length > 1 ? zuwButtons(g.fixes) : hrefBtn(zuwHref(g.fixes[0]), '👥 Personal zuweisen'))).join('')}
-            ${list.length > n ? '<p><a href="#" data-lwp-tab="besatzung">Alle im Besatzungs-Reiter →</a></p>' : ''}`;
+            ${list.length > n ? '<p><a href="#" data-lwp-tab="besatzung">Alle unter Personal →</a></p>' : ''}`;
     }
 
     // D4: die wichtigsten Besatzungs-Probleme für die Übersicht – schnellste zuerst:
@@ -3341,7 +3346,7 @@ details.lwp-da-sec summary{cursor:pointer}
         const lines = picks.slice(0, n).map((p) => statusLine('bad',
             `${esc(p.s.b.caption)}: 1 Raum → <b>${esc(p.cap)}</b> <span class="lwp-sub">${pl(p.persons, 'Person', 'Personen')} von ${pl(p.stations, 'Wache', 'Wachen')}</span>`,
             hrefBtn(schoolHref(p.s, p.key), '🎓 Lehrgang starten'))).join('')
-            + (picks.length > n ? `<p class="lwp-sub">… und ${picks.length - n} weitere Räume – <a href="#" data-lwp-tab="besatzung">alle im Besatzungs-Reiter →</a></p>` : '')
+            + (picks.length > n ? `<p class="lwp-sub">… und ${picks.length - n} weitere Räume – <a href="#" data-lwp-tab="besatzung">alle unter Personal →</a></p>` : '')
             + (noRoom.length ? noRoom.map((e) => statusLine(e.own ? 'wip' : 'unk', `<b>${esc(e.cap)}</b>: noch ${pl(e.rooms, 'Raum', 'Räume')} nötig – ${e.own ? `alle passenden Räume belegt${e.nextFree ? `, frei ab ${esc(fmtDate(e.nextFree))}` : ''}` : 'keine eigene Schule, Verbandsschule nutzen'}`)).join('') : '')
             + spare.map((x) => statusLine('ok', `${esc(x.b.caption)}: ${pl(x.n, 'Raum', 'Räume')} frei – kein dringender Bedarf <span class="lwp-sub">(Lehrgänge für geplante Fahrzeuge zeigt die Schule selbst)</span>`,
                 hrefBtn(`/buildings/${x.b.id}`, 'Zur Schule'))).join('');
@@ -3486,26 +3491,25 @@ details.lwp-da-sec summary{cursor:pointer}
         computeEntries();
     }
 
-    // Reiter „Kalender“: lädt beim ersten Öffnen (Lehrgangsräume und Wachen im Bau, nur GET)
-    function renderKalenderTab() {
+    // Kalender in der „Übersicht“ (bis v0.62 eigener Reiter): die nächsten 5 Termine, der Rest zum Aufklappen
+    // (Lehrgangsräume und Wachen im Bau, nur GET)
+    function kalenderHtml() {
         if (!ov.calEvents) {
             if (!ov.calLoading) {
                 ov.calLoading = true;
                 collectCalendar(ov.buildings, ov.vehByBuilding, ov.catalog)
                     .then((ev) => { ov.calEvents = ev; })
                     .catch((e) => { console.error('[Wachenplaner] Kalender', e); ov.calEvents = []; diag(`Kalender konnte nicht geladen werden (${e.message}).`); })
-                    .finally(() => { ov.calLoading = false; if (ov.tab === 'kalender') renderOverview(); });
+                    .finally(() => { ov.calLoading = false; if (ov.tab === 'start' && ov.el && ov.el.style.display !== 'none') renderKeepScroll(); });
             }
-            return '<div class="lwp-scroll"><p class="lwp-empty" style="margin-top:14px">Lade Lehrgänge und Bauten …</p></div>';
+            return section('kal', '📅 Kalender', '<p class="lwp-empty">⏳ Lade Lehrgänge und Bauten …</p>');
         }
-        const courses = ov.calEvents.filter((e) => e.kind === 'course').length;
-        const builds = ov.calEvents.length - courses;
-        return `
-            <div class="lwp-toolbar"><span>${courses} Lehrgangstermine, ${builds} Erweiterungen im Bau. ✅ = reicht danach, 🛑 = reicht noch nicht.</span>
-                <button class="btn btn-default btn-sm" data-lwp-calreload style="margin-left:auto">Aktualisieren</button></div>
-            <div class="lwp-scroll">${calendarHtml(ov.calEvents, 'data-lwp-open')}
-                <p class="lwp-sub" style="margin-top:8px">„Reicht dann“ rechnet mit dem zuletzt geladenen Ausbildungsstand der Wache. „ca.“ = Bauende geschätzt aus Bauzeit und dem Zeitpunkt, an dem der Planer den Bau zuerst gesehen hat.</p>
-            </div>`;
+        const ev = ov.calEvents;
+        const courses = ev.filter((e) => e.kind === 'course').length;
+        const rest = ev.slice(5);
+        return section('kal', `📅 Kalender (${pl(courses, 'Lehrgangstermin', 'Lehrgangstermine')} · ${ev.length - courses} im Bau)`, `${calendarHtml(ev.slice(0, 5), 'data-lwp-open')}
+            ${rest.length ? section('kal-rest', `… ${pl(rest.length, 'weiterer Termin', 'weitere Termine')}`, calendarHtml(rest, 'data-lwp-open'), false) : ''}
+            <p class="lwp-sub" style="margin-top:8px"><button class="btn btn-default btn-xs" data-lwp-calreload>🔄 Neu</button> ✅ = reicht danach, 🛑 = reicht noch nicht (nach zuletzt geladenem Ausbildungsstand). „ca.“ = Bauende geschätzt.</p>`);
     }
 
     function bulkAssign(tplId) {
@@ -3923,6 +3927,30 @@ details.lwp-da-sec summary{cursor:pointer}
         return out;
     }
 
+    // Reiter (v0.63.0, Wunsch vom 25.12.2026): 6 Hauptreiter, der Rest als Unterreiter. ov.tab ist immer die einzelne Seite
+    // (z. B. „schritte“) – Kacheln und Links springen damit weiter direkt ans Ziel, der Hauptreiter ergibt sich daraus.
+    const TAB_GROUPS = [
+        ['start', '🏠 Übersicht', [['start', 'Übersicht']]],
+        ['wachen', '🚒 Wachen', [['wachen', 'Liste'], ['schritte', 'Nächste Schritte'], ['dienst', 'Ausbau & Dienst'], ['umruesten', 'Umrüsten'], ['besatzung', 'Personal'], ['vorlagen', 'Vorlagen']]],
+        ['einsaetze', '🚨 Einsätze & AAO', [['einsaetze', 'Einsätze & AAO']]],
+        ['verband', '🤝 Verband', [['verband', 'Verband']]],
+        ['geld', '💰 Credits', [['geld', 'Credits']]],
+        ['einstellungen', '⚙️ Einstellungen', [['einstellungen', 'Funktionen'], ['sicherung', 'Sicherung & Abgleich']]],
+    ];
+    const LASTSUB_KEY = 'lwp_lastsub'; // zuletzt offener Unterreiter je Hauptreiter (je Gerät)
+    const groupOf = (tab) => TAB_GROUPS.find((x) => x[2].some((p) => p[0] === tab)) || TAB_GROUPS[0];
+    // Klick auf einen Hauptreiter → welche Seite? Zuletzt offene, sonst die erste (rein, testbar)
+    function groupPage(id, last) {
+        const pages = (TAB_GROUPS.find((x) => x[0] === id) || TAB_GROUPS[0])[2].map((p) => p[0]);
+        return pages.includes((last || {})[id]) ? last[id] : pages[0];
+    }
+    function tabNav() {
+        const g = groupOf(ov.tab);
+        const main = TAB_GROUPS.map(([id, label, pages]) => `<a href="#" class="${g[0] === id ? 'is-active' : ''}" data-lwp-group="${id}" data-lwp-pages="${pages.map((p) => p[0]).join(' ')}"${g[0] === id ? ' aria-current="page"' : ''}>${label}</a>`).join('');
+        const subs = g[2].length < 2 ? '' : `<nav class="lwp-subtabs" aria-label="Unterreiter">${g[2].map(([id, label]) => `<button type="button" class="btn btn-xs ${ov.tab === id ? 'btn-danger' : 'btn-default'}" data-lwp-tab="${id}" aria-pressed="${ov.tab === id}">${label}</button>`).join('')}</nav>`;
+        return `<nav class="lwp-tabs">${main}</nav>${subs}`;
+    }
+
     // Reiter „Übersicht“ (Start): Kennzahlen als Kacheln, ein Klick springt in den passenden Reiter
     function renderStartTab() {
         const { issues, gaps, unknownStations } = crewOverview();
@@ -3982,10 +4010,13 @@ details.lwp-da-sec summary{cursor:pointer}
                 ${toLoad ? `<div class="lwp-mini" title="Personalliste fehlt oder ist älter als 1 Std. – Besatzung und Ausbildung dort ungenau">
                     ${infoChip('unk', `👥 Personal veraltet: ${pl(toLoad, 'Wache', 'Wachen')}`)}
                     <button class="btn btn-default btn-xs" data-lwp-crewload>Personal prüfen</button></div>` : ''}
+                ${lageStuckHtml()}
+                ${kalenderHtml()}
                 ${crewTopPreview(issues, gaps, 3)}
                 ${roomPlanHtml(gaps, 3)}
                 ${kursPreview(gaps, 3)}
                 ${nextStepsPreview(3)}
+                ${lageKhHtml()}
             </div>`;
     }
 
@@ -4011,18 +4042,15 @@ details.lwp-da-sec summary{cursor:pointer}
     }
 
     function renderOverview() {
-        const tabBtn = (id, label) => `<a href="#" class="${ov.tab === id ? 'is-active' : ''}" data-lwp-tab="${id}">${label}</a>`;
         const body = ov.tab === 'start' ? renderStartTab()
             : ov.tab === 'wachen' ? renderWachenTab()
             : ov.tab === 'schritte' ? renderSchritteTab()
                 : ov.tab === 'sicherung' ? renderSicherungTab()
-                    : ov.tab === 'kalender' ? renderKalenderTab()
                         : ov.tab === 'besatzung' ? renderBesatzungTab()
                         : ov.tab === 'einsaetze' ? renderEinsAaoTab()
                         : ov.tab === 'umruesten' ? renderUmruestenTab()
                         : ov.tab === 'dienst' ? renderDienstTab()
                         : ov.tab === 'verband' ? renderVerbandTab()
-                        : ov.tab === 'lage' ? renderLageTab()
                         : ov.tab === 'geld' ? renderGeldTab()
                         : ov.tab === 'einstellungen' ? renderEinstellungenTab()
                         : renderVorlagenTab();
@@ -4031,7 +4059,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 <div class="lwp-head" style="cursor:default">
                     <span class="lwp-title">Wachenplaner</span>
                     ${headMoney()}
-                    ${selftestBroken().length ? `<a href="#" class="lwp-head-sub lwp-head-alert" data-lwp-tab="sicherung" title="Der Planer liest eine Stelle im Spiel nicht mehr richtig – Details unter Sicherung → Selbsttest">🛑 Spiel geändert? (${selftestBroken().length})</a>` : ''}
+                    ${selftestBroken().length ? `<a href="#" class="lwp-head-sub lwp-head-alert" data-lwp-tab="sicherung" title="Der Planer liest eine Stelle im Spiel nicht mehr richtig – Details unter Einstellungen → Sicherung → Selbsttest">🛑 Spiel geändert? (${selftestBroken().length})</a>` : ''}
                     ${ov.refreshing ? '<span class="lwp-refreshing lwp-head-sub">⏳ aktualisiere …</span>' : ''}
                     <span class="lwp-head-chips">
                         <button class="btn btn-default btn-xs" data-lwp-ovexport>Export</button>
@@ -4043,8 +4071,8 @@ details.lwp-da-sec summary{cursor:pointer}
                 <div class="lwp-stripe"></div>
                 ${DIAG.size ? `<div style="padding:8px 15px 0">${diagHtml()}</div>` : ''}
                 ${exportReminder()}
-                ${ov.tab === 'start' ? '' : overviewKpis()}
-                <nav class="lwp-tabs">${tabBtn('start', 'Übersicht')}${tabBtn('lage', 'Lage')}${tabBtn('wachen', 'Wachen')}${tabBtn('schritte', 'Nächste Schritte')}${tabBtn('dienst', 'Ausbau & Dienst')}${tabBtn('besatzung', 'Besatzung')}${tabBtn('umruesten', 'Umrüsten')}${tabBtn('einsaetze', 'Einsätze & AAO')}${tabBtn('kalender', 'Kalender')}${tabBtn('verband', 'Verband')}${tabBtn('vorlagen', 'Vorlagen')}${tabBtn('geld', 'Credits')}${tabBtn('sicherung', 'Sicherung')}${tabBtn('einstellungen', '⚙️ Einstellungen')}</nav>
+                ${ov.tab === 'wachen' ? overviewKpis() : ''}
+                ${tabNav()}
                 <div class="lwp-tabpane" data-lwp-tabpane>${body}</div>
             </div>`;
         applyTheme(ov.el.querySelector('.lwp-card'));
@@ -4125,12 +4153,13 @@ details.lwp-da-sec summary{cursor:pointer}
     // Wartet, bis 8 s lang nichts mehr zugewiesen wurde (nicht nach jedem Klick alles neu laden).
     // Nicht in Reitern mit Eingaben (Vorlagen, Sicherung, Formulare), dort ginge Getipptes verloren.
     // „Ausbau & Dienst“ nicht live: dort darf während eines Klicks nichts neu aufgebaut werden. AAO nur als Unterseite live.
-    const LIVE_TABS = ['start', 'wachen', 'schritte', 'besatzung', 'umruesten', 'kalender'];
+    const LIVE_TABS = ['start', 'wachen', 'schritte', 'besatzung', 'umruesten'];
     const isLiveTab = (tab) => LIVE_TABS.includes(tab) || (tab === 'einsaetze' && ov.einsSub === 'aao');
     // Zusammengelegte Reiter (v0.45.0): alte Namen (Kacheln, Links) führen auf den neuen Reiter
     function openTabId(id) {
         if (id === 'aao') { ov.einsSub = 'aao'; return 'einsaetze'; }
         if (id === 'einsaetze' && !ov.einsSub) ov.einsSub = 'einsaetze';
+        if (id === 'kalender' || id === 'lage') return 'start';
         return id === 'ausbau' ? 'dienst' : id;
     }
     function renderEinsAaoTab() {
@@ -4197,14 +4226,24 @@ details.lwp-da-sec summary{cursor:pointer}
             if (on('[data-lwp-ovimport]')) { importData(() => openOverview(false, false)); return; }
             if (on('[data-lwp-calreload]')) { ov.calEvents = null; renderOverview(); return; }
             if (on('[data-lwp-vbreload]')) { ov.vb = null; renderOverview(); return; }
-            if (on('[data-lwp-swsignal]')) { swSignalToggle(); renderOverview(); return; }
+            if (on('[data-lwp-swsignal]')) { swSignalToggle(); renderKeepScroll(); return; }
             const st = on('[data-lwp-selftestnow]');
             if (st) { st.disabled = true; runSelftestNow(st).then(() => { (ov.secOpen = ov.secOpen || {}).selftest = true; renderOverview(); }); return; }
             if (on('[data-lwp-cleanup]')) { cleanupStorage(ov.buildings, Object.values(ov.vehByBuilding).flat(), true); (ov.secOpen = ov.secOpen || {}).speicher = true; renderOverview(); return; }
             if (on('[data-lwp-orphans]')) { removeOrphanPlans(); (ov.secOpen = ov.secOpen || {}).speicher = true; renderOverview(); return; }
 
-            const tab = on('[data-lwp-tab]');
-            if (tab) { ev.preventDefault(); ov.tab = openTabId(tab.dataset.lwpTab); ov.editTpl = null; ov.assign = null; renderOverview(); return; }
+            const grp = on('[data-lwp-group]');
+            const tab = grp || on('[data-lwp-tab]');
+            if (tab) {
+                ev.preventDefault();
+                const last = GM_getValue(LASTSUB_KEY, null) || {};
+                ov.tab = openTabId(grp ? groupPage(grp.dataset.lwpGroup, last) : tab.dataset.lwpTab);
+                const gid = groupOf(ov.tab)[0];
+                if (last[gid] !== ov.tab) GM_setValue(LASTSUB_KEY, { ...last, [gid]: ov.tab });
+                ov.editTpl = null; ov.assign = null;
+                renderOverview();
+                return;
+            }
 
             const link = on('[data-lwp-open],[data-lwp-href]');
             if (link) {
@@ -8461,7 +8500,7 @@ details.lwp-da-sec summary{cursor:pointer}
         const few = log.length < 30;
         // Abgleich-Stand: Protokoll kommt von allen Geräten (v0.39) – sichtbar machen, ob das hier klappt
         const sc = syncCfg();
-        const syncTxt = !sc.token ? statusLine('unk', 'Abgleich auf diesem Gerät aus: Einsätze deiner anderen Geräte fehlen hier. Schlüssel im Reiter Sicherung eintragen.')
+        const syncTxt = !sc.token ? statusLine('unk', 'Abgleich auf diesem Gerät aus: Einsätze deiner anderen Geräte fehlen hier. Schlüssel unter Einstellungen → Sicherung eintragen.')
             : sc.lastError ? statusLine('bad', `Abgleich fehlgeschlagen (${esc(sc.lastError)}): Einsätze anderer Geräte fehlen evtl.`)
                 : `<span class="lwp-sub">· ${log.length} Einsätze im Protokoll, mit deinen Geräten abgeglichen${sc.lastSync ? ` ${esc(fmtDate(sc.lastSync))}` : ''}</span>`;
         const fewTxt = statusLine('wip', `Erst ${log.length} Einsätze gesammelt${since ? ` (seit ${esc(since)})` : ''} – gezählt wird jedes Einsatzfenster, das du vor dem Alarmieren öffnest. Aussagekräftig ab etwa 30.`);
@@ -8946,9 +8985,9 @@ details.lwp-da-sec summary{cursor:pointer}
         return out.sort((x, y) => x.typeCap.localeCompare(y.typeCap, 'de') || String(x.b.caption).localeCompare(String(y.b.caption), 'de', { numeric: true }));
     }
 
-    // Kopfzahlen (früher Reiter „Ausbaubar“): Stufen offen, nächste Stufe überall, bis Plan, bis Höchststufe
+    // Kopfzahlen (früher Reiter „Ausbaubar“): Stufen offen, nächste Stufe überall, bis Plan
     function daSums(rows) {
-        let open = 0, next = 0, toMax = 0, toPlan = 0;
+        let open = 0, next = 0, toPlan = 0;
         for (const b of ov.buildings || []) {
             const catB = (ov.catalog.buildings || {})[b.building_type] || {};
             const max = Number(catB.maxLevel) || 0;
@@ -8957,7 +8996,6 @@ details.lwp-da-sec summary{cursor:pointer}
             const prices = (catB.levelPrices && catB.levelPrices.credits) || [];
             open++;
             next += Number(prices[lvl]) || 0;
-            for (let i = lvl; i < max; i++) toMax += Number(prices[i]) || 0;
         }
         for (const r of rows) {
             if (!r.nextLevel) continue;
@@ -8965,7 +9003,7 @@ details.lwp-da-sec summary{cursor:pointer}
             for (let i = Number(r.b.level) || 0; i < r.nextLevel.plan; i++) toPlan += Number(prices[i]) || 0;
         }
         const stat = (n, label) => `<div class="lwp-kpi"><b>${n}</b><span>${label}</span></div>`;
-        return `<div class="lwp-da-sums">${stat(open, 'Gebäude unter Höchststufe')}${stat(fmtCredits(toPlan), 'Credits bis Plan-Stufe')}${stat(fmtCredits(next), 'nächste Stufe überall')}${stat(fmtCredits(toMax), 'bis Höchststufe (nur Info)')}</div>`;
+        return `<div class="lwp-da-sums">${stat(open, 'Gebäude unter Höchststufe')}${stat(fmtCredits(toPlan), 'Credits bis Plan-Stufe')}${stat(fmtCredits(next), 'nächste Stufe überall')}</div>`;
     }
 
     function renderDienstTab() {
@@ -10279,7 +10317,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 `<b>${esc(cap(c))}</b>: ${pl(c.open, 'Platz', 'Plätze')} frei${c.need ? ` · <b>dir fehlen ${c.need}</b>` : ''} <span class="lwp-sub">${pl(c.rooms.length, 'Raum', 'Räume')}, ${ends(c.end)}</span>`
                 + `<div class="lwp-sub">${c.rooms.map((r) => `<a href="/schoolings/${esc(r.id)}" data-lwp-href="/schoolings/${esc(r.id)}">${esc(r.school)}: ${r.open} frei</a>`).join(' · ')}</div>`)).join('')
                 : statusLine('ok', 'Gerade keine freien Plätze in Verbandslehrgängen.');
-            if (!needKnown) courses += statusLine('unk', 'Dein Ausbildungsbedarf ist noch nicht vollständig geladen – „dir fehlen“ erst nach „Ausbildungsstand laden“ im Reiter Besatzung.');
+            if (!needKnown) courses += statusLine('unk', 'Dein Ausbildungsbedarf ist noch nicht vollständig geladen – „dir fehlen“ erst nach „Ausbildungsstand laden“ unter Wachen → Personal.');
         }
         let khs;
         if (!ov.vb.buildings) khs = statusLine('unk', 'Verbandsgebäude nicht lesbar.');
@@ -10500,8 +10538,8 @@ details.lwp-da-sec summary{cursor:pointer}
         setInterval(() => { if (!document.hidden) khSample(); }, 30 * 60000);
     }
 
-    // --- Reiter „Lage“ ------------------------------------------------------------
-    function renderLageTab() {
+    // --- Lage: Bereiche in der „Übersicht“ (bis v0.62 eigener Reiter) ---------------
+    function lageStuckHtml() {
         const vehicles = Object.values(ov.vehByBuilding || {}).flat();
         const since = fmsTrack(GM_getValue(FMS_SINCE_KEY, {}) || {}, vehicles);
         GM_setValue(FMS_SINCE_KEY, since);
@@ -10517,6 +10555,10 @@ details.lwp-da-sec summary{cursor:pointer}
                     <td>${r.fms} · ${esc(r.txt)}</td><td style="text-align:right">${r.sure ? '' : '≥ '}${fmtMin(r.min)}</td></tr>`).join('')}</tbody></table>
                 ${stuck.length > 60 ? `<div class="lwp-sub">… und ${stuck.length - 60} weitere</div>` : ''}`
             : statusLine('ok', 'Kein Fahrzeug hängt.');
+        return section('lage-fms', `🚦 Hängende Fahrzeuge ${stuck.length ? `(⚠️ ${stuck.length})` : '(✅ keine)'}`, `${stuckHtml}
+            <div class="lwp-sub">Grenzen: ${Object.entries(FMS_LIMITS).map(([k, l]) => `Status ${k} ab ${fmtMin(l.min)}`).join(' · ')} – „≥“ = Wechsel nicht selbst gesehen (Hauptseite war zu), mindestens so lange.</div>`, false);
+    }
+    function lageKhHtml() {
         const kh = vbHospitals((ov.buildings || []).filter((b) => b.building_type === VB_KH_TYPE));
         const hist = khHistAdd(GM_getValue(KH_HIST_KEY, null), kh.rows);
         GM_setValue(KH_HIST_KEY, hist);
@@ -10539,16 +10581,14 @@ details.lwp-da-sec summary{cursor:pointer}
             <tbody>${kh.rows.map(khRow).join('')}</tbody></table>
             <div class="lwp-sub">„voll“ zählt die Hauptseite alle 30 Min. mit (${pl(nS, 'Messung', 'Messungen')} in 14 Tagen).</div>`
             : statusLine('ok', 'Du hast keine Krankenhäuser.');
+        return section('lage-kh', `🏥 Eigene Krankenhäuser (${s.n ? `${s.beds - s.patients} von ${s.beds} Betten frei${s.full ? ` · ⚠️ ${s.full} voll` : ''}` : 'keine'})`, khHtml, false);
+    }
+    // Schalter für den Ton (Reiter „Einstellungen“)
+    function swSignalHtml() {
         const sw = swSignalCfg().on;
-        return `<div class="lwp-scroll">
-            <div class="lwp-toolbar"><span>Nur Anzeige – öffnen und handeln machst du im Spiel</span></div>
-            <h5>🚦 Hängende Fahrzeuge</h5>${stuckHtml}
-            <div class="lwp-sub">Grenzen: ${Object.entries(FMS_LIMITS).map(([k, l]) => `Status ${k} ab ${fmtMin(l.min)}`).join(' · ')} – „≥“ = Wechsel nicht selbst gesehen (Hauptseite war zu), mindestens so lange.</div>
-            <h5 style="margin-top:14px">🏥 Eigene Krankenhäuser</h5>${khHtml}
-            <h5 style="margin-top:14px">🔔 Sprechwunsch-Signal</h5>
+        return `<h5 style="margin-top:14px">🔔 Sprechwunsch-Signal</h5>
             ${statusLine(sw ? 'ok' : 'off', `${sw ? 'An' : 'Aus'}: Ton bei neuem Sprechwunsch, Browser-Meldung wenn der Spiel-Tab im Hintergrund ist (nur Hauptseite).`,
-        `<button class="btn btn-default btn-xs" data-lwp-swsignal>${sw ? '🔕 Ausschalten' : '🔔 Einschalten'}</button>`)}
-            </div>`;
+        `<button class="btn btn-default btn-xs" data-lwp-swsignal>${sw ? '🔕 Ausschalten' : '🔔 Einschalten'}</button>`)}`;
     }
 
     // Einsätze auswerten: häufigste Einsatzarten + AAO-Reihenfolge nach Nutzung (HTML)
@@ -10698,6 +10738,7 @@ details.lwp-da-sec summary{cursor:pointer}
             ${ov.featChanged ? statusLine('warn', '<b>Geändert.</b> Wirkt nach dem Neuladen der Spielseite.', '<button type="button" class="btn btn-danger btn-xs" data-lwp-pagereload>🔄 Jetzt neu laden</button>') : ''}
             <p class="lwp-sub" style="margin:8px 0">Gilt nur für dieses Gerät. Ausschalten löscht keine Daten.</p>
             <table class="lwp-table">${rows}</table>
+            ${swSignalHtml()}
             <p style="margin:10px 0">🚨 ${aaoSwapSelect()}</p>
             ${section('texts', `📝 Textvorlagen (${loadTexts().length})`, `<p class="lwp-sub">Speichert beim Verlassen des Feldes und gilt auf allen Geräten mit Abgleich. Im Chat wird alles in eine Zeile gesetzt.</p>${texts}
                 <button type="button" class="btn btn-default btn-sm" data-lwp-textadd>➕ Neue Vorlage</button>`)}
@@ -10739,10 +10780,11 @@ details.lwp-da-sec summary{cursor:pointer}
     // Neu zeichnen, ohne nach oben zu springen
     function renderKeepScroll() {
         const top = (s) => { const e = ov.el.querySelector(s); return e ? e.scrollTop : 0; };
-        const a = top('.lwp-modal'); const b = top('.lwp-scroll');
+        const a = top('.lwp-modal'); const b = top('.lwp-scroll'); const c = top('.lwp-tabpane');
         renderOverview();
         const m = ov.el.querySelector('.lwp-modal'); if (m) m.scrollTop = a;
         const s = ov.el.querySelector('.lwp-scroll'); if (s) s.scrollTop = b;
+        const p = ov.el.querySelector('.lwp-tabpane'); if (p) p.scrollTop = c;
     }
     // ---------------------------------------------------------------
     // Reiter „💶 Credits“ (v0.62.0) – nur lesen
