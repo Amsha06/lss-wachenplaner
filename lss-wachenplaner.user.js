@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.67.2
+// @version      0.67.3
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @license      Eigene Lizenz, siehe LICENSE.md
 // @match        https://www.leitstellenspiel.de/
@@ -11140,18 +11140,20 @@ details.lwp-da-sec summary{cursor:pointer}
         const min = ok.reduce((a, b) => (b.sec < a.sec ? b : a));
         return `🏁 letztes Fahrzeug in ${fmtDrive(Math.floor(max.sec))}${max.name ? ` (${max.name})` : ''}${ok.length > 1 ? ` · erstes in ${fmtDrive(Math.floor(min.sec))}` : ''}${open ? ` · ${open} ohne Zeit` : ''}`;
     }
+    // Kurzform für die Kopfzeile: nur die Zeit des letzten Fahrzeugs (und ob Zeiten fehlen)
+    const arrivalShort = (full) => full.replace(/( Min\.) \(.*?\)(?= · (?:erstes|\d+ ohne)|$)/, '$1').replace(/ · erstes in [^·]*?Min\./, '');
     async function initArrival() {
         const btns = document.getElementById('dispatch_buttons');
         const wantTime = featOn('arrival') && !(await lssmModuleActive('extendedCallWindow'));
         const wantSlf = featOn('slf');
         if (!btns || (!wantTime && !wantSlf) || document.getElementById('lwp-arrival')) return;
-        // Zeit: auffällig oben beim Einsatznamen; feste Zeilenhöhe → beim Auswählen springt nichts
+        // Zeit: klein oben beim Einsatznamen (Variante B: ohne Feld, vom Spieler ausgesucht), Einzelheiten als Hinweis beim Draufzeigen; feste Zeilenhöhe → beim Auswählen springt nichts
         const box = document.createElement('div');
         box.id = 'lwp-arrival';
-        box.style.cssText = 'font-size:16px;font-weight:bold;line-height:1.3;padding:2px 8px;border:2px solid #222;border-radius:4px;background:#fff;color:#222';
+        box.style.cssText = 'font-size:12px;font-weight:bold;line-height:17px;color:inherit';
         box.hidden = true;
         const row = wantTime ? missionHeadRow() : null;
-        if (row) { row.style.minHeight = '30px'; row.append(box); } else btns.insertAdjacentElement('afterbegin', box);
+        if (row) { row.style.minHeight = '17px'; row.append(box); } else btns.insertAdjacentElement('afterbegin', box);
         // SLF-Warnung bleibt bei den Alarm-Knöpfen
         const slfBox = document.createElement('div');
         slfBox.id = 'lwp-slf';
@@ -11175,13 +11177,13 @@ details.lwp-da-sec summary{cursor:pointer}
             const sel = checked();
             if (click) { collect(); if (Date.now() - click.t > 1500) click = null; }
             for (const id of byAao) if (!sel.some((c) => c.value === id)) byAao.delete(id);
-            if (wantTime) { put(box, arrivalText(sel.map((c) => {
+            if (wantTime) { const full = arrivalText(sel.map((c) => {
                 const cell = document.getElementById(`vehicle_sort_${c.value}`);
                 const v = cell ? cell.getAttribute('sortvalue') : null;
                 const tr = c.closest('tr');
                 const a = tr && tr.querySelector('a[href^="/vehicles/"]');
                 return { sec: v ? Number(v) : NaN, name: a ? a.textContent.trim().slice(0, 40) : '' };
-            }))); box.hidden = !box.textContent; }
+            })); if (box.title !== full) box.title = full; put(box, arrivalShort(full)); box.hidden = !full; }
             put(slfBox, byAao.size ? `⚠️ AAO hat ${byAao.size}× SLF gewählt (nur 2 Leute, ein LF bringt bis zu 9) – bei Bedarf gegen ein LF tauschen` : '');
         };
         draw();
