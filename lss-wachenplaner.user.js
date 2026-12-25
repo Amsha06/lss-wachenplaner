@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.68.0
+// @version      0.68.1
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @license      Eigene Lizenz, siehe LICENSE.md
 // @match        https://www.leitstellenspiel.de/
@@ -2335,6 +2335,9 @@ details.lwp-da-sec summary{cursor:pointer}
 .lwp-card summary::before{color:var(--lwp-arrow)}
 .lwp-card summary:focus-visible{outline-color:var(--lwp-info)}
 .lwp-lvlbar i,.lwp-card .lwp-usebar::after{background:var(--lwp-info)}
+/* ❔ ist ein weißes Zeichen: auf hellem Grund abdunkeln, sonst kaum zu sehen */
+.lwp-card:not(.lwp-dark) .lwp-line.is-unk>.lwp-sym,.lwp-card:not(.lwp-dark) .lwp-ntile.is-unk span,.lwp-card:not(.lwp-dark) .lwp-box.is-unk>summary>span{filter:brightness(.5)}
+.lwp-modal .lwp-tabpane select,.lwp-modal .lwp-tabpane input,.lwp-modal .lwp-tabpane textarea{max-width:100%}
 /* Hinweise in einer Zeile */
 .lwp-modal>.lwp-notice{flex:none;margin:8px 16px 0;border-radius:var(--lwp-r);background:rgba(224,161,0,.14);font-size:12.5px}
 .lwp-notice>summary{padding:5px 12px}
@@ -2385,6 +2388,7 @@ details.lwp-da-sec summary{cursor:pointer}
 .lwp-mxtable tbody tr:hover td{background:none}
 .lwp-mx.is-open span{display:inline-block;min-width:26px;padding:1px 7px;border-radius:5px;background:var(--lwp-open);font-weight:700}
 .lwp-mx.is-ok span{color:var(--lwp-ok);font-weight:700}.lwp-dark .lwp-mx.is-ok span{color:#6fcf97}
+.lwp-mx.is-unk span{display:inline-block;min-width:26px;padding:1px 7px;border-radius:5px;background:rgba(127,127,127,.25);font-weight:700}
 .lwp-mx.is-none span{opacity:.45}
 .lwp-mxcost{font-weight:600}
 .lwp-mxkey{margin:8px 0 0}
@@ -2430,7 +2434,12 @@ details.lwp-da-sec summary{cursor:pointer}
 .lwp-mxtable .lwp-mx{display:none}
 .lwp-mxtable .lwp-mx.is-open,.lwp-mxtable .lwp-mx.is-unk{order:2;display:block;padding:1px 8px;border-radius:5px;background:var(--lwp-open);font-size:12px}
 .lwp-mxtable .lwp-mx.is-open::before,.lwp-mxtable .lwp-mx.is-unk::before{content:attr(data-l) ' '}
-.lwp-mxtable .lwp-mx.is-open span{min-width:0;padding:0;background:none}
+.lwp-mxtable .lwp-mx.is-unk{background:rgba(127,127,127,.25)}
+.lwp-mxtable .lwp-mx.is-open span,.lwp-mxtable .lwp-mx.is-unk span{min-width:0;padding:0;background:none}
+.lwp-modal .lwp-table .lwp-right{white-space:normal}
+.lwp-modal .lwp-table:not(.lwp-mxtable) th,.lwp-modal .lwp-table:not(.lwp-mxtable) td{padding:8px 5px}
+.lwp-tplnew,.lwp-tplnew-form{flex-wrap:wrap;min-width:0;max-width:100%}
+.lwp-modal .lwp-table .lwp-right .btn{margin:0 0 4px 4px}
 .lwp-mxtable .lwp-mxdet{display:block;border-bottom:1px solid var(--lwp-line)}
 .lwp-mxtable .lwp-mxdet>td:first-child{display:none}
 .lwp-mxtable .lwp-mxdet>td{display:block;padding:2px 10px 10px;border:none}
@@ -2990,11 +2999,11 @@ details.lwp-da-sec summary{cursor:pointer}
         }
         return g;
     }
-    // Ein Feld: Zahl = offen, ✔ = fertig, ❔ = Ausbildungsstand nicht geladen, – = nicht geplant (nie nur Farbe)
+    // Ein Feld: Zahl = offen, ✔ = fertig, ? = Ausbildungsstand nicht geladen, – = nicht geplant (nie nur Farbe)
     function groupCell(x, label) {
         const kind = !x || !x.total ? 'none' : x.open ? 'open' : x.unknown ? 'unk' : 'ok';
-        const txt = { none: '–', open: x && x.open, unk: '❔', ok: '✔' }[kind];
-        const tip = { none: 'nicht geplant', open: `${x && x.open} offen`, unk: 'Ausbildungsstand nicht geladen', ok: 'fertig' }[kind];
+        const txt = { none: '–', open: x && x.open, unk: '?', ok: '✔' }[kind];
+        const tip = { none: 'nicht geplant', open: `${x && x.open} offen`, unk: 'Ausbildungsstand nicht geladen', ok: label === 'Stellplätze' ? 'der ganze Plan passt hinein' : 'fertig' }[kind];
         return `<td class="lwp-mx is-${kind}" data-l="${label}" title="${label}: ${tip}"><span>${txt}</span></td>`;
     }
 
@@ -3129,7 +3138,7 @@ details.lwp-da-sec summary{cursor:pointer}
                     <thead><tr><th></th><th>Wache</th>${WL_COLS.map(([, label]) => `<th class="lwp-mx">${label}</th>`).join('')}<th class="lwp-right">Credits bis Soll</th></tr></thead>
                     <tbody data-lwp-ovbody></tbody>
                 </table>
-                <p class="lwp-sub lwp-mxkey">Zahl = so viele Punkte offen · ✔ fertig · ❔ Ausbildungsstand nicht geladen · – nicht geplant</p>
+                <p class="lwp-sub lwp-mxkey">Zahl = so viele Punkte offen · ✔ fertig · ? Ausbildungsstand nicht geladen · – nicht geplant · Stellplätze ✔ = der ganze Plan passt hinein</p>
             </div>`;
     }
 
@@ -4190,7 +4199,7 @@ details.lwp-da-sec summary{cursor:pointer}
         // 2 · Ausbau & Plan
         const planLvl = openTotal || aus.length || refitOpen ? 'warn' : 'ok';
         const plan = themeBox('st-plan', planLvl, 'Ausbau &amp; Plan', openTotal ? pl(openTotal, 'offener Punkt', 'offene Punkte') : 'nichts offen',
-            `${fact('plan', 'schritte', openTotal ? 'warn' : 'ok', `${pl(planned.length, 'Wache', 'Wachen')} geplant${costTotal ? ` · <b>${fmtCredits(costTotal)}</b> Credits bis zum Soll` : ' · nichts mehr zu bezahlen'}`)}
+            `${fact('plan', 'schritte', openTotal ? 'warn' : 'ok', `${pl(planned.length, 'Wache', 'Wachen')} geplant${costTotal ? ` · <b>${fmtCredits(costTotal)}</b> Credits bis zum Soll` : ' · nichts mehr zu bezahlen'} · <b>${pl(openTotal, 'Punkt', 'Punkte')}</b> offen`)}
             ${fact('aus', 'dienst', aus.length ? 'warn' : 'ok', aus.length ? `<b>${aus.length} Gebäude</b> ausbaubar${affordable !== null ? ` · ${affordable} sofort bezahlbar` : ''}` : 'Alle Gebäude auf Höchststufe')}
             ${fact('refit', 'umruesten', refitOpen ? 'warn' : 'ok', refitOpen ? `<b>${pl(refitOpen, 'Fahrzeug', 'Fahrzeuge')}</b> umrüsten · ${refitNow} jetzt sinnvoll · ca. ${fmtCredits(refitCost)} Credits` : 'Umrüsten: alles fertig')}
             ${((x) => (x ? `<div class="lwp-box-sub">Nächste Schritte</div>${x}` : ''))(nextStepsPreview(3, steps))}`);
@@ -4205,7 +4214,7 @@ details.lwp-da-sec summary{cursor:pointer}
             ${lageStuckHtml()}
             ${lageKhHtml()}`);
         // Handy (Entwurf 3B): sechs Zahlen-Kacheln oben; die gleichen Zeilen in den Kästen blendet die Optik dort aus
-        const num = (key, tab, level, title, value, sub = '') => `<a href="#" class="lwp-ntile is-${level}" data-lwp-tab="${tab}" data-lwp-num="${key}"><span>${SYM[level]} ${title}</span><b>${value}</b>${sub || delta[key] ? `<small>${[sub, delta[key]].filter(Boolean).join(' · ')}</small>` : ''}</a>`;
+        const num = (key, tab, level, title, value, sub = '') => `<a href="#" class="lwp-ntile is-${level}" data-lwp-tab="${tab}" data-lwp-num="${key}"><span>${SYM[level]} ${title}</span><b>${value}</b>${sub || delta[key] ? `<small>${[delta[key], sub].filter(Boolean).join(' · ')}</small>` : ''}</a>`;
         const nums = [
             num('crew', 'besatzung', crewLvl, 'Besatzung fehlt', pl(crewBad, 'Fahrzeug', 'Fahrzeuge'), crewUnk ? `${crewUnk} unbekannt` : ''),
             num('train', 'besatzung', trainLvl, 'Ausbildung fehlt', pl(missing, 'Person', 'Personen'), [unknownStations ? `${pl(unknownStations, 'Wache', 'Wachen')} ungeprüft` : '', assignOnly ? `${assignOnly}× nur zuweisen` : ''].filter(Boolean).join(' · ')),
