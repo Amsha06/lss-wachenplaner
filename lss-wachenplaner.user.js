@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.56.0
+// @version      0.57.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -6338,6 +6338,7 @@ details.lwp-da-sec summary{cursor:pointer}
     const AAO_COST_OWN = 0.25;
     const AAO_COST_FOREIGN = 0.45;
     const AAO_COST_SPECIAL = 1;
+    const AAO_SWAP_MAX = 4; // so viele Fahrzeuge mehr darf ein großer Knopf je gespartem Druck kosten (B3 statt B2 + B1)
     // Lieber „fehlt“ melden als diesen Knopf nennen, wenn fremde/überzählige Fahrzeuge den Nutzen überwiegen: ganzer THW-Zug
     // für ein Räumgerät ist ok, der gemischte B4 (Feuerwehr + Polizei, 26 Fahrzeuge) für zwei Polizeimotorräder nicht.
     const AAO_LIMIT_OWN = 0.07;
@@ -6379,7 +6380,7 @@ details.lwp-da-sec summary{cursor:pointer}
             if (p.foreign) foreign -= used; else own -= used;
             if (makeshift) special += used;
         }
-        return { gain, cost: 1 + AAO_COST_OWN * own + AAO_COST_FOREIGN * foreign + AAO_COST_SPECIAL * special,
+        return { gain, foreign, special, cost: 1 + AAO_COST_OWN * own + AAO_COST_FOREIGN * foreign + AAO_COST_SPECIAL * special,
             fits: gain > 0 && gain - c.limit * own - AAO_LIMIT_FOREIGN * foreign > 0 };
     }
     // Beste Knopf-Kombination: immer der Knopf mit den geringsten Kosten je gedeckter Anforderung, zum Schluss überflüssige
@@ -6419,6 +6420,43 @@ details.lwp-da-sec summary{cursor:pointer}
                     if (total(restOf(rest)) > open) break;
                     steps = rest;
                 }
+            }
+            // Größerer Knopf statt mehrerer kleiner (v0.57: B3 statt B2 + B1): spart Drücke, höchstens AAO_SWAP_MAX Fahrzeuge mehr
+            // je gespartem Druck, danach fehlt nichts zusätzlich und es kommen keine fremden oder Notlösungs-Fahrzeuge dazu
+            const rate = (list) => {
+                const m = want.slice();
+                const o = { n: list.length, sent: 0, foreign: 0, special: 0 };
+                for (const c of list) { const v = aaoPressValue(c, m); o.sent += c.sent; o.foreign += v.foreign; o.special += v.special; }
+                o.miss = m;
+                return o;
+            };
+            for (let again = true; again && steps.length > 1;) {
+                again = false;
+                const now = rate(steps);
+                let best = null;
+                // zwei Reihenfolgen beim Streichen: große zuerst (bei gleicher Größe gemischte: B2 + B1 raus, Streifen bleiben) und kleine zuerst
+                const up = steps.slice().sort((x, y) => x.sent - y.sent);
+                const orders = [steps.slice().sort((x, y) => y.sent - x.sent || y.limit - x.limit), up];
+                for (const g of cands) {
+                    if (g.sent < 2 || (g.a._press !== undefined && steps.filter((x) => x === g).length >= g.a._press)) continue;
+                    for (const order of orders) {
+                        let list = [g, ...steps];
+                        for (const c of order) {
+                            const i = list.lastIndexOf(c);
+                            if (i < 1) continue;
+                            const rest = list.filter((x, j) => j !== i);
+                            if (restOf(rest).every((x, j) => x <= now.miss[j])) list = rest;
+                        }
+                        const save = now.n - list.length;
+                        if (save < 1) continue;
+                        const to = rate(list);
+                        const more = to.sent - now.sent;
+                        if (more > AAO_SWAP_MAX * save || to.foreign > now.foreign || to.special > now.special) continue;
+                        const score = more - AAO_SWAP_MAX * save;
+                        if (!best || score < best.score || (score === best.score && list.length < best.list.length)) best = { list, score };
+                    }
+                }
+                if (best) { steps = best.list; again = true; }
             }
             miss = restOf(steps);
         }
