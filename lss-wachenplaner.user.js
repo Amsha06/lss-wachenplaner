@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.66.0
+// @version      0.67.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @license      Eigene Lizenz, siehe LICENSE.md
 // @match        https://www.leitstellenspiel.de/
@@ -3159,6 +3159,7 @@ details.lwp-da-sec summary{cursor:pointer}
             <div class="lwp-toolbar"><span>${esc(intro)}</span></div>
             <div class="lwp-scroll">
                 ${da.last ? statusLine(da.last.level, esc(da.last.text)) : ''}
+                ${featOn('shoplist') ? shoppingHtml(steps) : ''}
                 ${section('schritte-top', rows.length > STEPS_TOP ? `💶 Die ${STEPS_TOP} günstigsten Schritte` : `💶 Alle Schritte (${rows.length})`, table(rows.slice(0, STEPS_TOP)))}
                 ${rows.length > STEPS_TOP ? section('schritte-rest', `… ${pl(rows.length - STEPS_TOP, 'weiterer Schritt', 'weitere Schritte')} (ab ${fmtCredits(steps[STEPS_TOP].cost)} Credits)`, table(rows.slice(STEPS_TOP)), false) : ''}
                 <p class="lwp-sub" style="margin-top:8px">Richtwerte aus dem Katalog; Umrüsten kostet den Kaufpreis des Fahrzeugs oder 10 Coins. Fahrzeuge kaufst du im Spiel; Ausbau und Erweiterung startet der grüne Knopf direkt (mit Rückfrage und Preis).</p>
@@ -3509,7 +3510,7 @@ details.lwp-da-sec summary{cursor:pointer}
             </div>
             <div class="lwp-scroll">
                 ${section('ausbildung', `🎓 Ausbildungsbedarf (${gapCnt('bad')} ${SYM.bad} · ${gapCnt('wip')} ${SYM.wip} · ${gapCnt('ok')} ${SYM.ok})`, ausbildung)}
-                ${section('werkann', '🔎 Wer kann was? <span class="lwp-sub">(Ausbildung suchen)</span>', whoCanHtml())}
+                ${featOn('whocan') ? section('werkann', '🔎 Wer kann was? <span class="lwp-sub">(Ausbildung suchen)</span>', whoCanHtml()) : ''}
                 ${section('besatzung', `👥 Fahrzeuge (${cnt('bad')} ${SYM.bad} · ${cnt('unk')} ${SYM.unk})`, besatzung)}
                 ${section('fms6', `${SYM.off} Außer Dienst – Status 6 (${off.length})`, ausserDienst, false)}
             </div>`;
@@ -3887,6 +3888,7 @@ details.lwp-da-sec summary{cursor:pointer}
                         <div class="lwp-tplcard-actions">
                             <button class="btn btn-default btn-xs" data-lwp-tpledit="${esc(t.id)}">Bearbeiten</button>
                             <button class="btn btn-link btn-xs" data-lwp-tplcopy="${esc(t.id)}">Duplizieren</button>
+                            ${featOn('tplfile') ? `<button class="btn btn-link btn-xs" data-lwp-tplfile="${esc(t.id)}" title="Diese Vorlage als Datei weitergeben (ohne Wachen und Fahrzeugnamen)">📤 Als Datei</button>` : ''}
                             <button class="btn btn-link btn-xs lwp-danger" data-lwp-tpldel="${esc(t.id)}">Löschen</button>
                         </div>
                     </article>`;
@@ -3905,6 +3907,7 @@ details.lwp-da-sec summary{cursor:pointer}
                         <button class="btn btn-danger btn-sm" data-lwp-tplnew>Vorlage anlegen</button>
                     </div>
                     <button class="btn btn-default btn-sm" data-lwp-sgopen>Aus meinen Wachen vorschlagen</button>
+                    ${featOn('tplfile') ? `<button class="btn btn-default btn-sm" data-lwp-tplread title="Vorlagen-Datei eines Mitspielers einlesen, vorhandene Vorlagen bleiben unverändert">📥 Vorlage einlesen</button>` : ''}
                 </div>
                 ${renderSuggestions()}
                 ${groupHtml || '<p class="lwp-empty">Noch keine Vorlagen. Leg oben eine an, lass dir welche aus deinen Wachen vorschlagen oder speichere eine fertige Wache als Vorlage.</p>'}
@@ -4284,6 +4287,8 @@ details.lwp-da-sec summary{cursor:pointer}
             if (t === ov.el || on('[data-lwp-ovclose]')) { closeOverview(); return; }
             if (on('[data-lwp-syncsave],[data-lwp-syncnow],[data-lwp-syncoff]')) { syncBoxClick(t); return; }
             if ((ov.tab === 'dienst' || ov.tab === 'schritte') && daClick(t)) return;
+            if (ov.tab === 'schritte' && shoppingClick(t)) return;
+            if (ov.tab === 'vorlagen' && templateFileClick(t)) return;
             if (ov.tab === 'geld' && geldClick(t)) return;
             if (ov.tab === 'einstellungen' && einstellungenClick(t)) return;
             const sall = on('[data-lwp-secall]');
@@ -7072,6 +7077,9 @@ details.lwp-da-sec summary{cursor:pointer}
         if (Object.keys(inc).length) out.inc = inc;
         return out;
     }
+    // Fahrzeug-Nummer eines Links im Einsatz. „Vor Ort“ hat im Spiel nur href=/vehicles/123, unterwegs evtl. zusätzlich
+    // vehicle_id (geprüft 25.12.2026) → immer die reine Nummer, sonst zählt ein ankommendes Fahrzeug doppelt.
+    const missionVehicleId = (a) => a.getAttribute('vehicle_id') || (String(a.getAttribute('href')).match(/\/vehicles\/(\d+)/) || [])[1] || a.getAttribute('href');
     const persRange = (avg) => [Math.floor(avg / 2), Math.floor(avg * 1.5)];
     // Besatzung der alarmierten Fahrzeuge (unterwegs + vor Ort) je Organisation. Im Spiel geprüft: Spalte 4 der
     // Fahrzeugtabelle (#mission_vehicle_at_mission / #mission_vehicle_driving) ist die Besatzung, z. B. „2“ beim RTW.
@@ -7082,7 +7090,7 @@ details.lwp-da-sec summary{cursor:pointer}
         for (const tr of doc.querySelectorAll(tables.map((t) => `#mission_vehicle_${t} tbody tr`).join(', '))) {
             const a = tr.querySelector('a[vehicle_type_id]');
             if (!a) continue;
-            const id = a.getAttribute('vehicle_id') || a.getAttribute('href');
+            const id = missionVehicleId(a);
             if (seen.has(id)) continue;
             seen.add(id);
             const td = tr.querySelectorAll('td')[3];
@@ -7605,7 +7613,7 @@ details.lwp-da-sec summary{cursor:pointer}
         const seen = new Set();
         const out = {};
         for (const a of doc.querySelectorAll('#mission_vehicle_driving a[vehicle_type_id], #mission_vehicle_at_mission a[vehicle_type_id]')) {
-            const id = a.getAttribute('vehicle_id') || a.getAttribute('href');
+            const id = missionVehicleId(a);
             if (seen.has(id)) continue;
             seen.add(id);
             const t = a.getAttribute('vehicle_type_id');
@@ -7756,7 +7764,7 @@ details.lwp-da-sec summary{cursor:pointer}
                     const coming = {};
                     const seenV = new Set();
                     for (const a of document.querySelectorAll('#mission_vehicle_driving a[vehicle_type_id]')) {
-                        const id = a.getAttribute('vehicle_id') || a.getAttribute('href');
+                        const id = missionVehicleId(a);
                         const t = a.getAttribute('vehicle_type_id');
                         if (!EMS_GIVES[t] || seenV.has(id)) continue;
                         seenV.add(id);
@@ -9719,6 +9727,7 @@ details.lwp-da-sec summary{cursor:pointer}
     }
 
     async function initCallList() {
+        const eventMark = featOn('eventmark');
         const root = document.getElementById('missions');
         if (!root || document.getElementById('lwp-calllist') || await lssmModuleActive('extendedCallList')) return;
         const missions = await missionCache().catch(() => ({}));
@@ -9821,7 +9830,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 const miss = e.querySelector(`#mission_missing_${id}`);
                 const hot = cdHot(cd, miss ? miss.textContent : '');
                 e.classList.toggle('lwp-cd-hot', hot);
-                const txt = [missionSourceOf(e) === 'event' && '🎪 Großeinsatz', hot && `⏰ ${fmtSec(cd)} – es fehlt noch`, cr && `💰 ${cr.toLocaleString('de-DE')}`, eta > 0 && `⏱ ~${eta} Min.`, pat && `🩺 ${pat}`, pri && `⛓️ ${pri}`].filter(Boolean).join(' · ');
+                const txt = [eventMark && missionSourceOf(e) === 'event' && '🎪 Großeinsatz', hot && `⏰ ${fmtSec(cd)} – es fehlt noch`, cr && `💰 ${cr.toLocaleString('de-DE')}`, eta > 0 && `⏱ ~${eta} Min.`, pat && `🩺 ${pat}`, pri && `⛓️ ${pri}`].filter(Boolean).join(' · ');
                 let tag = e.querySelector('.lwp-cl');
                 const cap = e.querySelector(`#mission_caption_${id}`);
                 if (cap) callCaption(cap, id, cfg.compact);
@@ -9896,7 +9905,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 s.textContent = c.caption;
                 a.insertAdjacentElement('afterend', s);
             }
-            const delay = Number(v.alarm_delay) || 0;
+            const delay = featOn('delay') ? Number(v.alarm_delay) || 0 : 0;
             if (delay > 0) {
                 const s = document.createElement('small');
                 s.className = 'lwp-delay';
@@ -10728,6 +10737,7 @@ details.lwp-da-sec summary{cursor:pointer}
     const FEATURES = [
         ['🗺️ Hauptseite', [
             ['calllist', '📋 Einsatzliste', 'Credits, Restzeit, Stand-Symbole, Sortieren, Kompakt'],
+            ['eventmark', '🎪 Großeinsatz-Marke', 'kennzeichnet Verbandsgroßeinsätze in der Einsatzliste'],
             ['bfilter', '🏠 Gebäudefilter', 'Knöpfe FW, RD, Polizei … über der Wachenliste'],
             ['credits', '📈 Credits-Info', 'Platz, Dienstgrad, Verbandskasse in der Kopfleiste'],
             ['creditsplit', '⚖️ Credits getrennt', 'zählt eigene, Verbands- und Großeinsätze für den Reiter Credits mit'],
@@ -10742,6 +10752,7 @@ details.lwp-da-sec summary{cursor:pointer}
             ['hlf', '👥 HLF bei fehlendem Personal', 'füllt fehlende Feuerwehrleute mit HLF auf'],
             ['care', '🏕️ Betreuung & Verpflegung', 'Bedarf und passende Knöpfe'],
             ['mextra', '🕓 Zusatzangaben', 'Entstehungszeit, Fahrzeugtyp, Zähler der Auswahl'],
+            ['vgroups', '🚒 Fahrzeuge gruppieren', 'ab 4 Fahrzeugen: Anzahl je Bereich und Typ, wie viele vor Ort sind'],
             ['arrival', '🏁 Längste Anfahrt', 'wann das letzte gewählte Fahrzeug da ist'],
             ['patfold', '🤕 Patienten einklappen', 'ab 7 Patienten nur die mit besonderem Bedarf zeigen'],
             ['slf', '⚠️ SLF-Warnung', 'wenn ein AAO-Knopf ein SLF statt eines LF auswählt'],
@@ -10755,6 +10766,10 @@ details.lwp-da-sec summary{cursor:pointer}
             ['texts', '📝 Textvorlagen', 'Knopf im Chat und bei Nachrichten – abschicken musst du'],
         ]],
         ['🚒 Wachen', [
+            ['shoplist', '🛒 Einkaufsliste', 'unter Nächste Schritte, zum Kopieren und Drucken – wirkt sofort'],
+            ['tplfile', '📤 Vorlagen als Datei', 'einzelne Vorlagen weitergeben und einlesen – wirkt sofort'],
+            ['whocan', '🔎 Wer kann was?', 'Ausbildung suchen unter Personal – wirkt sofort'],
+            ['delay', '⏱️ Ausrückeverzögerung', 'in der Fahrzeugliste der Wache anzeigen'],
             ['market', '🛒 Fahrzeugmarkt', 'eigene Anzahl zeigen, nicht Kaufbares ausblenden'],
         ]],
         ['🤝 Verband', [
@@ -10763,6 +10778,7 @@ details.lwp-da-sec summary{cursor:pointer}
             ['activity', '📊 Verbands-Aktivität', 'nur für Verbands-Admins, Co-Admins und Gründer'],
         ]],
     ];
+    const FEAT_NOW = new Set(['shoplist', 'tplfile', 'whocan']); // nur im Planer-Fenster: gilt ohne Neuladen
     const FEATURE_LIST = FEATURES.flatMap(([, l]) => l);
     function featOn(key, stored = GM_getValue(FEAT_KEY, null)) {
         const f = FEATURE_LIST.find(([k]) => k === key);
@@ -10868,7 +10884,7 @@ details.lwp-da-sec summary{cursor:pointer}
             const k = f.dataset.lwpFeat;
             const on = !featOn(k);
             GM_setValue(FEAT_KEY, { ...(GM_getValue(FEAT_KEY, null) || {}), [k]: on });
-            if (k === 'darkmap') applyDarkMap(on); else ov.featChanged = true;
+            if (k === 'darkmap') applyDarkMap(on); else if (!FEAT_NOW.has(k)) ov.featChanged = true;
             renderKeepScroll();
             return true;
         }
@@ -12051,6 +12067,240 @@ details.lwp-da-sec summary{cursor:pointer}
         // Das Spiel ergänzt Patienten live → Zahl nachziehen
         new MutationObserver(draw).observe(view, { childList: true });
     }
+    // ---------------------------------------------------------------
+    // Einsatzfenster: Fahrzeuge im Einsatz nach Bereich und Typ zusammengefasst (v0.67.0) – nur Anzeige
+    // „🚒 FW (5): 3× LF 20 (2 vor Ort), 2× DLK 23 (alle vor Ort)“ über den Fahrzeugtabellen, ab 4 Fahrzeugen.
+    // Zählt alle Fahrzeuge der Tabellen, also auch die von Mitspielern. Im Spiel geprüft 25.12.2026:
+    // #mission_vehicle_driving / #mission_vehicle_at_mission in #col_left, fehlen ganz, wenn sie leer sind.
+    // ---------------------------------------------------------------
+    const VGROUP_FROM = 4;
+    // Bereich eines Fahrzeugtyps aus den Wachen, auf denen er stehen darf. RTW, GW-Wasserrettung & Co. dürfen auf mehrere
+    // Arten Wachen: Rettungsmittel → RD, der Rest (Taucher, Wasserrettung, MZB) → Wasser. Unbekannt → „rest“.
+    function vehicleGroupOf(typeId, cat) {
+        const g = [...new Set(((cat && cat.possibleBuildings) || []).map(buildingGroupOf))];
+        return g.length === 1 ? g[0] : !g.length ? 'rest' : EMS_TYPES.has(String(typeId)) ? 'rd' : 'wasser';
+    }
+    // list: [{ id, type, here }] → { n, here, groups: [{ k, label, n, here, types: [{ t, cap, n, here }] }] }
+    // Steht ein Fahrzeug kurz in beiden Tabellen (Ankunft), zählt es einmal – als vor Ort.
+    function vehicleGroups(list, vehicles) {
+        const byId = new Map();
+        for (const v of list) byId.set(v.id, { ...v, here: v.here || (byId.get(v.id) || {}).here || false });
+        const groups = {};
+        for (const v of byId.values()) {
+            const k = vehicleGroupOf(v.type, vehicles[v.type]);
+            const g = groups[k] = groups[k] || { k, n: 0, here: 0, types: {} };
+            const t = g.types[v.type] = g.types[v.type] || { t: v.type, cap: (vehicles[v.type] || {}).caption || `Typ ${v.type}`, n: 0, here: 0 };
+            for (const x of [g, t]) { x.n++; if (v.here) x.here++; }
+        }
+        const order = BUILDING_GROUPS.map((g) => g.k);
+        const all = [...byId.values()];
+        return {
+            n: all.length,
+            here: all.filter((v) => v.here).length,
+            groups: Object.values(groups).sort((a, b) => order.indexOf(a.k) - order.indexOf(b.k)).map((g) => ({
+                ...g,
+                label: g.k === 'rest' ? '🚐 Sonstige' : BUILDING_GROUPS.find((x) => x.k === g.k).label,
+                types: Object.values(g.types).sort((a, b) => b.n - a.n || a.cap.localeCompare(b.cap, 'de')),
+            })),
+        };
+    }
+    const vehicleHereText = (n, here) => (here === n ? '✅ vor Ort' : here ? `⏳ ${here} von ${n} vor Ort` : '⏳ unterwegs');
+    function readMissionVehicles(doc) {
+        const read = (t, here) => [...doc.querySelectorAll(`#mission_vehicle_${t} tbody a[vehicle_type_id]`)]
+            .map((a) => ({ id: missionVehicleId(a), type: a.getAttribute('vehicle_type_id'), here }));
+        return [...read('driving', false), ...read('at_mission', true)];
+    }
+    async function initVehicleGroups() {
+        const catalog = await loadCatalog().catch(() => null);
+        if (!catalog) return;
+        let last = '';
+        const draw = () => {
+            const s = vehicleGroups(readMissionVehicles(document), catalog.vehicles);
+            let box = document.getElementById('lwp-vgroups');
+            const table = document.querySelector('#mission_vehicle_driving, #mission_vehicle_at_mission');
+            if (!table || s.n < VGROUP_FROM) { if (box) box.remove(); last = ''; return; }
+            const html = `<b>🚒 Im Einsatz: ${s.n} Fahrzeuge</b> · ${vehicleHereText(s.n, s.here)}${s.groups.map((g) => `<div style="margin-top:3px"><b>${g.label} (${g.n}):</b> ${g.types
+                .map((t) => `<span style="white-space:nowrap">${t.n}× ${esc(t.cap)} <small>${vehicleHereText(t.n, t.here)}</small></span>`).join(' · ')}</div>`).join('')}`;
+            if (box && html === last) return;
+            last = html;
+            if (!box) {
+                box = document.createElement('div');
+                box.id = 'lwp-vgroups';
+                box.style.cssText = 'clear:both;margin:6px 0;padding:6px 8px;border:1px solid rgba(128,128,128,.5);border-radius:4px;font-size:13px';
+                table.before(box);
+            }
+            box.innerHTML = html;
+        };
+        draw();
+        // Fahrzeuge kommen an, fahren ab, Tabellen entstehen erst → beobachten, höchstens 2× je Sekunde zeichnen
+        const t0 = document.querySelector('#mission_vehicle_driving, #mission_vehicle_at_mission');
+        const root = document.getElementById('col_left') || (t0 && t0.parentElement);
+        let timer = null;
+        if (root) new MutationObserver(() => { if (!timer) timer = setTimeout(() => { timer = null; draw(); }, 500); }).observe(root, { childList: true, subtree: true });
+    }
+    // ---------------------------------------------------------------
+    // 🛒 Einkaufsliste (v0.67.0) unter Wachen → Nächste Schritte: was welche Wache noch braucht, mit Preis –
+    // zum Kopieren oder Drucken. Kauft nichts. Grundlage sind dieselben Schritte wie in der Tabelle darüber.
+    // ---------------------------------------------------------------
+    // steps aus nextStepsList() → { total, types: [{ cap, n, cost }], stations: [{ name, cost, items: [{ text, cost }] }] }
+    // all = false: nur Fahrzeuge; true: auch Ausbau, Erweiterungen und Umrüsten
+    function shoppingList(steps, vehicles, all = false) {
+        const use = steps.filter((s) => all || s.kind === 'veh' || s.kind === 'fix');
+        const types = {};
+        const st = new Map();
+        for (const s of use) {
+            if ((s.kind === 'veh' || s.kind === 'fix') && s.typeId) {
+                const t = types[s.typeId] = types[s.typeId] || { cap: (vehicles[s.typeId] || {}).caption || `Typ ${s.typeId}`, n: 0, cost: 0 };
+                // Anzahl steht im Schritt vor dem Namen („… dann 2× HLF 20 kaufen“), ohne Angabe ist es eins
+                t.n += s.cnt || (s.kind === 'veh' ? Number((String(s.label).match(/(\d+)× /) || [])[1]) || 1 : 1);
+                t.cost += s.cost;
+            }
+            if (!st.has(s.b.id)) st.set(s.b.id, { name: s.b.caption, cost: 0, items: [] });
+            const x = st.get(s.b.id);
+            x.cost += s.cost;
+            x.items.push({ text: s.label, cost: s.cost });
+        }
+        return {
+            total: use.reduce((n, s) => n + s.cost, 0),
+            types: Object.values(types).sort((a, b) => b.n - a.n || a.cap.localeCompare(b.cap, 'de')),
+            stations: [...st.values()].sort((a, b) => String(a.name).localeCompare(String(b.name), 'de', { numeric: true })),
+        };
+    }
+    const shoppingTitle = (all) => (all ? 'Einkaufsliste (mit Ausbau und Umrüsten)' : 'Einkaufsliste Fahrzeuge');
+    function shoppingText(l, all, date) {
+        return [`${shoppingTitle(all)}, Stand ${date}`, `Zusammen ca. ${fmtCredits(l.total)} Credits`,
+            ...(l.types.length ? ['', 'Fahrzeuge gesamt:', ...l.types.map((t) => `- ${t.n}× ${t.cap}: ${fmtCredits(t.cost)}`)] : []),
+            ...l.stations.flatMap((s) => ['', `${s.name} (${fmtCredits(s.cost)}):`, ...s.items.map((i) => `[ ] ${i.text}: ${fmtCredits(i.cost)}`)])].join('\n');
+    }
+    function shoppingPrintHtml(l, all, date) {
+        return `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>${esc(shoppingTitle(all))}</title><style>
+            body{font:12px/1.4 Arial,sans-serif;color:#000;background:#fff;margin:12mm}h1{font-size:18px;margin:0 0 4px}h2{font-size:14px;margin:12px 0 3px;break-after:avoid}
+            table{border-collapse:collapse;width:100%}td{border-bottom:1px solid #bbb;padding:2px 4px}td:last-child{text-align:right;white-space:nowrap}section{break-inside:avoid}</style></head><body>
+            <h1>${esc(shoppingTitle(all))}</h1><div>Stand ${esc(date)} · zusammen ca. ${fmtCredits(l.total)} Credits</div>
+            ${l.types.length ? `<section><h2>Fahrzeuge gesamt</h2><table>${l.types.map((t) => `<tr><td>${t.n}× ${esc(t.cap)}</td><td>${fmtCredits(t.cost)}</td></tr>`).join('')}</table></section>` : ''}
+            ${l.stations.map((s) => `<section><h2>${esc(s.name)} (${fmtCredits(s.cost)})</h2><table>${s.items.map((i) => `<tr><td>☐ ${esc(i.text)}</td><td>${fmtCredits(i.cost)}</td></tr>`).join('')}</table></section>`).join('')}</body></html>`;
+    }
+    const shoppingNow = () => shoppingList(nextStepsList(), ov.catalog.vehicles, !!ov.shopAll);
+    function shoppingHtml(steps) {
+        const l = shoppingList(steps, ov.catalog.vehicles, !!ov.shopAll);
+        const cars = l.types.reduce((n, t) => n + t.n, 0);
+        return section('schritte-einkauf', `🛒 Einkaufsliste <span class="lwp-sub">(${pl(cars, 'Fahrzeug', 'Fahrzeuge')}, ${pl(l.stations.length, 'Wache', 'Wachen')}, ca. ${fmtCredits(l.total)} Credits)</span>`, `
+            <p style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0">
+                <button type="button" class="btn btn-default btn-sm" data-lwp-shop="copy">📋 Kopieren</button>
+                <button type="button" class="btn btn-default btn-sm" data-lwp-shop="print">🖨️ Drucken</button>
+                <button type="button" class="btn btn-default btn-sm" data-lwp-shop="all" aria-pressed="${!!ov.shopAll}">${ov.shopAll ? '✅' : '⬜'} auch Ausbau und Umrüsten</button>
+                <span data-lwp-shopmsg role="status"></span></p>
+            ${l.types.length ? `<div class="lwp-vtags">${l.types.map((t) => `<span class="lwp-vtag" title="${fmtCredits(t.cost)} Credits"><b>${t.n}×</b> ${esc(t.cap)}</span>`).join('')}</div>` : '<p class="lwp-sub">Kein Fahrzeug offen.</p>'}
+            <p class="lwp-sub">Kopiert und gedruckt wird die Liste je Wache mit Kästchen zum Abhaken. Darin stehen deine Wachennamen.</p>`, false);
+    }
+    function printHtml(html) {
+        const old = document.getElementById('lwp-print');
+        if (old) old.remove();
+        const f = document.createElement('iframe');
+        f.id = 'lwp-print';
+        f.style.cssText = 'position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0';
+        f.addEventListener('load', () => { f.contentWindow.focus(); f.contentWindow.print(); }, { once: true });
+        f.srcdoc = html;
+        document.body.appendChild(f);
+    }
+    function shoppingClick(t) {
+        const b = t.closest('[data-lwp-shop]');
+        if (!b) return false;
+        const act = b.dataset.lwpShop;
+        if (act === 'all') { ov.shopAll = !ov.shopAll; renderKeepScroll(); return true; }
+        const date = new Date().toLocaleDateString('de-DE');
+        if (act === 'print') { printHtml(shoppingPrintHtml(shoppingNow(), !!ov.shopAll, date)); return true; }
+        const msg = ov.el.querySelector('[data-lwp-shopmsg]');
+        const say = (x) => { if (msg) msg.textContent = x; };
+        Promise.resolve().then(() => navigator.clipboard.writeText(shoppingText(shoppingNow(), !!ov.shopAll, date)))
+            .then(() => say(`${SYM.ok} kopiert`), () => say(`${SYM.bad} Kopieren ging nicht`));
+        return true;
+    }
+    // ---------------------------------------------------------------
+    // 📤 Einzelne Vorlage als Datei weitergeben und einlesen (v0.67.0)
+    // In der Datei steht nur, was unten aufgezählt ist: keine Wachen, keine IDs, kein Name-Schema der Fahrzeuge.
+    // Den Namen der Vorlage bestätigt der Nutzer vorher selbst. Einlesen legt immer eine neue Vorlage an, überschreibt nie.
+    // ---------------------------------------------------------------
+    const TPL_FILE = 'lss-wachenplaner-vorlage';
+    const isPlainObj = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
+    function templateShare(t, name) {
+        const specs = {};
+        for (const [id, s] of Object.entries(t.vehicleSpecs || {})) {
+            const x = {};
+            for (const f of SPEC_FIELDS) if (!f.text && isSet((s || {})[f.key]) && Number.isFinite(Number(s[f.key]))) x[f.key] = Number(s[f.key]);
+            if (Object.keys(x).length) specs[id] = x;
+        }
+        return { art: TPL_FILE, version: 1, vorlage: { name, buildingType: Number(t.buildingType), level: isSet(t.level) ? Number(t.level) : null, extensions: onlyTrue(t.extensions), vehicles: onlyPositive(t.vehicles), vehicleSpecs: specs, trainings: onlyPositive(t.trainings) } };
+    }
+    // Fremde Datei → { tpl, skipped } oder { error }. Übernimmt nur Bekanntes aus dem Katalog, alles andere wird gezählt und weggelassen.
+    function templateRead(data, catalog, names = []) {
+        if (isPlainObj(data) && isPlainObj(data.buildings)) return { error: 'Das ist eine ganze Sicherung. Bitte unter Einstellungen → Sicherung & Abgleich einlesen.' };
+        if (!isPlainObj(data) || data.art !== TPL_FILE || data.version !== 1 || !isPlainObj(data.vorlage)) return { error: 'Das ist keine Vorlagen-Datei des Wachenplaners.' };
+        const v = data.vorlage;
+        const own = (o, k) => Object.prototype.hasOwnProperty.call(o || {}, k);
+        const catB = own(catalog.buildings, String(v.buildingType)) ? catalog.buildings[v.buildingType] : null;
+        if (!catB) return { error: 'Den Wachentyp dieser Vorlage kennt der Planer nicht.' };
+        let skipped = 0;
+        const int = (x, max) => (Number.isInteger(x) && x > 0 && x <= max ? x : null);
+        const pick = (o, known, val) => {
+            const out = {};
+            for (const [k, x] of Object.entries(isPlainObj(o) ? o : {})) {
+                const y = known(k) ? val(x) : null;
+                if (y === null) skipped++; else out[k] = y;
+            }
+            return out;
+        };
+        const trainings = new Set(trainingsForType(catalog, v.buildingType).map((x) => x.key));
+        const vehicles = pick(v.vehicles, (k) => own(catalog.vehicles, k), (x) => int(x, 999));
+        const base = (String(typeof v.name === 'string' ? v.name : '').replace(/\s+/g, ' ').trim() || 'Vorlage').slice(0, 80);
+        let name = base;
+        for (let i = 2; names.includes(name); i++) name = `${base} (${i})`;
+        return {
+            tpl: {
+                name,
+                buildingType: Number(v.buildingType),
+                level: v.level === 0 ? 0 : int(v.level, Number(catB.maxLevel) || 0),
+                extensions: pick(v.extensions, (k) => !!(catB.extensions || [])[k] && own(catB.extensions, k), (x) => (x === true ? true : null)),
+                vehicles,
+                vehicleSpecs: pick(v.vehicleSpecs, (k) => own(vehicles, k), (s) => {
+                    const x = pick(s, (k) => SPEC_FIELDS.some((f) => f.key === k && !f.text), (n) => (Number.isInteger(n) && n >= 0 && n <= 1000000 ? n : null));
+                    return Object.keys(x).length ? x : null;
+                }),
+                trainings: pick(v.trainings, (k) => trainings.has(k), (x) => int(x, 9999)),
+            },
+            skipped,
+        };
+    }
+    function templateFileClick(t) {
+        const b = t.closest('[data-lwp-tplfile]');
+        if (b) {
+            const src = ov.store.templates[b.dataset.lwpTplfile];
+            const name = prompt('Unter welchem Namen weitergeben? Der Name steht in der Datei, Wachen und Fahrzeugnamen nicht.', src.name);
+            if (name === null || !name.trim()) return true;
+            downloadJson(templateShare(src, name.trim()), `vorlage-${name.trim().replace(/[^\wäöüÄÖÜß-]+/g, '-').slice(0, 60)}.json`);
+            return true;
+        }
+        if (!t.closest('[data-lwp-tplread]')) return false;
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = 'application/json,.json';
+        input.addEventListener('change', async () => {
+            const file = input.files[0];
+            if (!file) return;
+            let r;
+            try { r = file.size > 1e6 ? { error: 'Die Datei ist zu groß für eine einzelne Vorlage.' } : templateRead(JSON.parse(await file.text()), ov.catalog, Object.values(ov.store.templates).map((x) => x.name)); }
+            catch (e) { r = { error: 'Die Datei ist kein gültiges JSON.' }; }
+            if (r.error) { alert(`Wachenplaner: ${r.error}`); return; }
+            const n = Object.values(r.tpl.vehicles).reduce((a, x) => a + x, 0);
+            if (!confirm(`Vorlage „${r.tpl.name}“ für ${typeCaption(ov.catalog, r.tpl.buildingType)} mit ${pl(n, 'Fahrzeug', 'Fahrzeugen')} anlegen?${r.skipped ? `\n${pl(r.skipped, 'unbekannte Angabe wird', 'unbekannte Angaben werden')} weggelassen.` : ''}`)) return;
+            const id = newTemplateId();
+            ov.store.templates[id] = { id, ...r.tpl };
+            saveOverviewStore();
+            renderOverview();
+        });
+        input.click();
+        return true;
+    }
     // Abgleich zwischen Geräten (nur mit Schlüssel): Hauptseite im Hintergrund (und alle 10 Min. fürs Einsatz-Protokoll), Wachenseite kurz abwarten (max. 4 s),
     // damit der Plan-Editor nicht mit einem veralteten Plan startet
     const syncFirst = (fn) => Promise.race([syncNow().catch(() => null), new Promise((r) => setTimeout(r, 4000))]).then(fn, fn);
@@ -12062,7 +12312,7 @@ details.lwp-da-sec summary{cursor:pointer}
     else if (buyMatch) { if (BUY_HASH) initBuy(); if (featOn('market')) initMarket().catch(() => null); }
     else if (IS_COURSES) { if (featOn('coursetools')) initCourseList(); }
     else if (assignMatch) initAssign();
-    else if (missionMatch) { initMission(); if (featOn('patfold')) initPatientFold(); (featOn('mextra') ? initMissionExtras().catch(() => null) : Promise.resolve()).then(initArrival).catch(() => null); }
+    else if (missionMatch) { initMission(); if (featOn('patfold')) initPatientFold(); if (featOn('vgroups')) initVehicleGroups().catch(() => null); (featOn('mextra') ? initMissionExtras().catch(() => null) : Promise.resolve()).then(initArrival).catch(() => null); }
     else if (IS_VEHICLE_FORM) prefillVehicleForm();
     else if (IS_ALLIANCE_MEMBERS) { if (featOn('activity')) initAllianceActivity(); }
     else if (IS_MESSAGE) { if (featOn('texts')) initMessageTexts(); }
