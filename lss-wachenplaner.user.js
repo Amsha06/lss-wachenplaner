@@ -1,13 +1,14 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.61.0
+// @version      0.62.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
 // @match        https://www.leitstellenspiel.de/vehicles/*
 // @match        https://www.leitstellenspiel.de/missions/*
 // @match        https://www.leitstellenspiel.de/verband/mitglieder/*
+// @match        https://www.leitstellenspiel.de/messages/*
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
@@ -44,7 +45,10 @@
     // Sprechwunsch-Kette: Fahrzeugseite und Seite nach der Zielwahl (fehlte bis v0.49.3 → Kette lief nie, im Spiel gefunden 23.12.2026)
     const IS_SW_PAGE = /^\/vehicles\/\d+(\/(patient|gefangener)\/\d+)?\/?$/.test(location.pathname);
     const IS_ALLIANCE_MEMBERS = /^\/verband\/mitglieder(\/\d+)?\/?$/.test(location.pathname);
-    if (!match && !IS_MAIN && !IS_VEHICLE_FORM && !assignMatch && !BUY_HASH && !LEVEL_HASH && !missionMatch && !IS_SW_PAGE && !IS_ALLIANCE_MEMBERS) return;
+    // Falls das Spiel nach dem Alarmieren auf /missions/<id>/alarm stehen bleibt: dort läuft nur die Ausbreitungs-Kette
+    const missionAlarmMatch = location.pathname.match(/^\/missions\/(\d+)\/alarm\/?$/);
+    const IS_MESSAGE = /^\/messages\/[^/]+\/?$/.test(location.pathname); // Nachricht schreiben/lesen: 📝 Textvorlagen
+    if (!missionAlarmMatch && !IS_MESSAGE && !match && !IS_MAIN && !IS_VEHICLE_FORM && !assignMatch && !BUY_HASH && !LEVEL_HASH && !missionMatch && !IS_SW_PAGE && !IS_ALLIANCE_MEMBERS) return;
     const BUILDING_ID = match ? match[1] : null;
 
     // Link zur Kaufseite, der den gewünschten Fahrzeugtyp mitgibt (erster Typ = Vorschlag, weitere = Alternativen)
@@ -4019,6 +4023,8 @@ details.lwp-da-sec summary{cursor:pointer}
                         : ov.tab === 'dienst' ? renderDienstTab()
                         : ov.tab === 'verband' ? renderVerbandTab()
                         : ov.tab === 'lage' ? renderLageTab()
+                        : ov.tab === 'geld' ? renderGeldTab()
+                        : ov.tab === 'einstellungen' ? renderEinstellungenTab()
                         : renderVorlagenTab();
         ov.el.innerHTML = `
             <div class="lwp-card lwp-modal" role="dialog" aria-label="Wachenplaner">
@@ -4038,7 +4044,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 ${DIAG.size ? `<div style="padding:8px 15px 0">${diagHtml()}</div>` : ''}
                 ${exportReminder()}
                 ${ov.tab === 'start' ? '' : overviewKpis()}
-                <nav class="lwp-tabs">${tabBtn('start', 'Übersicht')}${tabBtn('lage', 'Lage')}${tabBtn('wachen', 'Wachen')}${tabBtn('schritte', 'Nächste Schritte')}${tabBtn('dienst', 'Ausbau & Dienst')}${tabBtn('besatzung', 'Besatzung')}${tabBtn('umruesten', 'Umrüsten')}${tabBtn('einsaetze', 'Einsätze & AAO')}${tabBtn('kalender', 'Kalender')}${tabBtn('verband', 'Verband')}${tabBtn('vorlagen', 'Vorlagen')}${tabBtn('sicherung', 'Sicherung')}</nav>
+                <nav class="lwp-tabs">${tabBtn('start', 'Übersicht')}${tabBtn('lage', 'Lage')}${tabBtn('wachen', 'Wachen')}${tabBtn('schritte', 'Nächste Schritte')}${tabBtn('dienst', 'Ausbau & Dienst')}${tabBtn('besatzung', 'Besatzung')}${tabBtn('umruesten', 'Umrüsten')}${tabBtn('einsaetze', 'Einsätze & AAO')}${tabBtn('kalender', 'Kalender')}${tabBtn('verband', 'Verband')}${tabBtn('vorlagen', 'Vorlagen')}${tabBtn('geld', 'Credits')}${tabBtn('sicherung', 'Sicherung')}${tabBtn('einstellungen', '⚙️ Einstellungen')}</nav>
                 <div class="lwp-tabpane" data-lwp-tabpane>${body}</div>
             </div>`;
         applyTheme(ov.el.querySelector('.lwp-card'));
@@ -4168,6 +4174,8 @@ details.lwp-da-sec summary{cursor:pointer}
             if (t === ov.el || on('[data-lwp-ovclose]')) { closeOverview(); return; }
             if (on('[data-lwp-syncsave],[data-lwp-syncnow],[data-lwp-syncoff]')) { syncBoxClick(t); return; }
             if ((ov.tab === 'dienst' || ov.tab === 'schritte') && daClick(t)) return;
+            if (ov.tab === 'geld' && geldClick(t)) return;
+            if (ov.tab === 'einstellungen' && einstellungenClick(t)) return;
             const esub = on('[data-lwp-esub]');
             if (esub) { ev.preventDefault(); ov.einsSub = esub.dataset.lwpEsub; renderOverview(); return; }
             if (on('[data-lwp-ovreload]')) { openOverview(true); return; }
@@ -4347,6 +4355,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 renderOverview();
                 return;
             }
+            if (geldChange(t) || einstellungenChange(t)) return;
             if (t.matches('[data-lwp-sel]')) {
                 if (t.checked) ov.selected.add(t.dataset.lwpSel);
                 else ov.selected.delete(t.dataset.lwpSel);
@@ -4356,7 +4365,7 @@ details.lwp-da-sec summary{cursor:pointer}
             if (t.matches('[data-lwp-crewunder]')) { ov.crewFilter = { under: t.checked }; renderOverview(); return; }
             if (t.matches('[data-lwp-aaosearch]')) { ov.aaoSearch = t.value; renderOverview(); return; }
             if (t.matches('[data-lwp-aaoseen]')) { ov.aaoSeenOnly = t.checked; renderOverview(); return; }
-            if (t.matches('[data-lwp-aaoswap]')) { setSyncedSetting(AAO_SWAP_KEY, Number(t.value)); aaoSwapLoad(); if (ov.aao && !ov.aao.error) loadAao(ov.el.querySelector('[data-lwp-aaoload]')); return; }
+            if (t.matches('[data-lwp-aaoswap]')) { setSyncedSetting(AAO_SWAP_KEY, Number(t.value)); aaoSwapLoad(); const lb = ov.el.querySelector('[data-lwp-aaoload]'); if (ov.aao && !ov.aao.error && lb) loadAao(lb); else ov.aao = null; return; }
             if (t.matches('[data-lwp-lvltype]')) { ov.lvlFilter = { type: t.value }; renderOverview(); return; }
             if (t.matches('[data-lwp-ovtype]')) ov.filter.type = t.value;
             else if (t.matches('[data-lwp-ovopen]')) ov.filter.onlyOpen = t.checked;
@@ -7572,6 +7581,7 @@ details.lwp-da-sec summary{cursor:pointer}
         const tractors = tractorMapStored();
         const aaos = aaoRaw.map((a) => aaoWithTractors(a, tractors));
         if (!m) return;
+        if (!featOn('care')) m = { ...m, ca: null };
         // Patienten, Mindestpersonal, Betroffene direkt unter dem AAO-Vorschlag (bzw. über den AAO-Knöpfen, wenn kein Vorschlag nötig)
         let draw = () => {};
         let plannedPicks = [];
@@ -7593,7 +7603,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 // Feuerwehrleute mit HLF auffüllen
                 const pGame = persMissing();
                 let hlf = null;
-                if (m.pe || pGame !== null) {
+                if (featOn('hlf') && (m.pe || pGame !== null)) {
                     const boxes = document.querySelectorAll('input.vehicle_checkbox[vehicle_type_id]');
                     const free = boxes.length ? [...boxes].filter((b) => b.hasAttribute('hlf_only')).length : null;
                     const orgs = ['fw', ...Object.entries((m.pe && m.pe.inc) || {}).filter(([, to]) => to.includes('fw')).map(([f]) => f)];
@@ -7633,7 +7643,7 @@ details.lwp-da-sec summary{cursor:pointer}
                     free[31] = (free[31] || 0) + (free[157] || 0); // RTH mit Winde fliegt auch als RTH
                     const there = missionVehicleTypes(document);
                     const lead = [...Object.keys(EMS_LEAD).filter((c) => there[EMS_LEAD[c]]), ...plannedPicks.flatMap(emsLeadOf)];
-                    rd = emsPicks(need.rest, need.open, aaos, listed ? free : null, lead);
+                    rd = featOn('ems') ? emsPicks(need.rest, need.open, aaos, listed ? free : null, lead) : null;
                 }
                 const key = JSON.stringify([hlf && [hlf.need, hlf.exact, hlf.free, hlf.picks.map((a) => a.id)], need, rd && [rd.missing, rd.picks.map((a) => a.id)], cur, crew, ca, crewCare, ems, plan && [plan.rest, plan.missing, plan.picks.map((a) => a.id)]]);
                 if (key === last) return;
@@ -7670,6 +7680,7 @@ details.lwp-da-sec summary{cursor:pointer}
         const need = missionNeedNow(m, onScene, tc0);
         // Protokoll (bis 400 KB lesen/schreiben) erst, wenn der Vorschlag schon sichtbar ist
         if (!sent) setTimeout(() => logMissionOpen(document, overlay ? `${typeId}/${overlay}` : typeId, need, aaos, tc0, provOf0), 300);
+        if (!featOn('aao')) return; // Protokoll läuft weiter, nur der Vorschlag ist aus
         const game = ((document.querySelector('#missing_text') || {}).textContent || '').replace(/\s+/g, ' ').trim();
         const reqName = (r) => (AAO_REQ[r] ? AAO_REQ[r].label : r);
         const missTxt = (o) => Object.entries(o).map(([r, n]) => `${n}× ${reqName(r)}`).join(', ');
@@ -8526,7 +8537,7 @@ details.lwp-da-sec summary{cursor:pointer}
     const SYNCMETA_KEY = 'lwp_syncmeta'; // { items: { "b:123": ts, "t:abc": ts, "s:lwp_crewwish": ts } }
     const SYNC_FILE = 'lwp-sync.json';
     const SYNC_DESC = 'LSS Wachenplaner Abgleich (nicht löschen)';
-    const SYNC_SETTINGS = ['lwp_crewwish', 'lwp_suggest_ignore', 'lwp_aaoswap'];
+    const SYNC_SETTINGS = ['lwp_crewwish', 'lwp_suggest_ignore', 'lwp_aaoswap', 'lwp_texts'];
     const SYNC_MIN_GAP = 60 * 1000; // Holen höchstens jede Minute (außer nach eigener Änderung / Knopf)
 
     const syncCfg = () => GM_getValue(SYNCCFG_KEY, {}) || {};
@@ -9391,17 +9402,18 @@ details.lwp-da-sec summary{cursor:pointer}
         const cr = document.getElementById('lwp-credits');
         nav.insertBefore(li, cr || nav.firstChild);
         const render = () => {
-            li.style.display = s5.size ? '' : 'none';
+            li.style.display = s5.size && featOn('swcount') ? '' : 'none';
             li.querySelector('.badge').textContent = String(s5.size);
-            titleBadges.set('sw', s5.size ? `🚑 ${s5.size}` : '');
+            titleBadges.set('sw', s5.size && featOn('swcount') ? `🚑 ${s5.size}` : '');
+            mapNotice.set('sw', s5.size ? `🚑 ${pl(s5.size, 'Sprechwunsch', 'Sprechwünsche')}` : '', 'Öffnet das erste Fahrzeug mit Sprechwunsch', openFirst);
         };
-        li.querySelector('a').addEventListener('click', (e) => {
-            e.preventDefault();
+        const openFirst = () => {
             const id = [...s5.keys()].sort((a, b) => a - b)[0];
             if (!id) return;
             const w = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
             if (typeof w.lightboxOpen === 'function') w.lightboxOpen(`/vehicles/${id}`); else location.href = `/vehicles/${id}`;
-        });
+        };
+        li.querySelector('a').addEventListener('click', (e) => { e.preventDefault(); openFirst(); });
         // Startwert aus der Fahrzeugliste, danach live über die Funksprüche des Spiels (radioMessage, im Spiel geprüft 22.12.2026)
         gameList('/api/vehicles', { share: true }).then((list) => {
             for (const v of list || []) if (Number(v.fms_real) === 5) s5.set(v.id, v.queued_mission_id || null);
@@ -10086,9 +10098,22 @@ details.lwp-da-sec summary{cursor:pointer}
         }
         return [...all.values()];
     }
-    async function actMeasure() {
+    // Nur Verbandsleitung (Wunsch 25.12.2026): Gründer, Admin, Co-Admin laut Spiel (role_flags, im Spiel geprüft 25.12.2026).
+    // Andere Rechte (Lehrgänge, Finanzen, Sprechwunsch-Admin …) reichen nicht. Unklar → nein.
+    function actAllowed(info, userId) {
+        const me = userId && info && Array.isArray(info.users) ? info.users.find((u) => String(u.id) === String(userId)) : null;
+        const f = (me && me.role_flags) || {};
+        return f.owner === true || f.admin === true || f.coadmin === true;
+    }
+    async function actInfo() {
         const info = await fetch('/api/allianceinfo', { credentials: 'include' }).then((r) => r.json());
         if (!info || !info.id) throw new Error('Kein Verband');
+        const own = (typeof unsafeWindow !== 'undefined' ? unsafeWindow : window).user_id || (await gameJson('/api/credits')).user_id;
+        if (!actAllowed(info, own)) throw new Error('Nur für Verbands-Admins und Co-Admins');
+        return info;
+    }
+    async function actMeasure() {
+        const info = await actInfo();
         const members = await actFetchMembers(info.id);
         if (!members.length) throw new Error('Mitgliederliste leer');
         const state = actAddSnapshot(GM_getValue(ACT_KEY, null), info.id, members);
@@ -10102,8 +10127,9 @@ details.lwp-da-sec summary{cursor:pointer}
         setTimeout(run, 30000);
         setInterval(run, 60 * 60000); // Spiel bleibt oft über Nacht offen → stündlich schauen, ob ein neuer Tag fällig ist
     }
-    function initAllianceActivity() {
+    async function initAllianceActivity() {
         const table = document.querySelector('table');
+        try { await actInfo(); } catch (e) { return; } // ohne Verbandsleitung weder Knopf noch gespeicherte Werte
         if (!table || document.getElementById('lwp-act')) return;
         const box = document.createElement('div');
         box.id = 'lwp-act';
@@ -10543,17 +10569,598 @@ details.lwp-da-sec summary{cursor:pointer}
             ${colHtml || statusLine('unk', 'Noch keine AAO-Vorschläge gesammelt.')}
             <div class="lwp-sub">„vorgeschlagen“ = wie oft der Planer den Knopf im Einsatzfenster empfohlen hat. Umsortieren (Nummern ändern) machst du im Spiel – oder sag Bescheid, wenn ich es wie beim letzten Mal übernehmen soll.</div>`, false);
     }
+    // ---------------------------------------------------------------
+    // Einstellungen (v0.62.0): Reiter „⚙️ Einstellungen“ – jede Funktion einzeln an/aus, je Gerät (nicht im Abgleich,
+    // damit am Handy weniger laufen kann als am PC). Dazu dunkle Karte und Textvorlagen (Texte werden abgeglichen).
+    // Ausschalten löscht nichts: gespeicherte Daten bleiben. Wirkt nach dem Neuladen der Spielseite (Karte sofort).
+    // ---------------------------------------------------------------
+    const FEAT_KEY = 'lwp_features'; // { schlüssel: true/false } – nur Abweichungen vom Standard
+    const FEATURES = [
+        ['🗺️ Hauptseite', [
+            ['calllist', '📋 Einsatzliste', 'Credits, Restzeit, Stand-Symbole, Sortieren, Kompakt'],
+            ['bfilter', '🏠 Gebäudefilter', 'Knöpfe FW, RD, Polizei … über der Wachenliste'],
+            ['credits', '📈 Credits-Info', 'Platz, Dienstgrad, Verbandskasse in der Kopfleiste'],
+            ['chat', '💬 Chat-Extras', 'Uhrzeit, 🔔 Erwähnung, anklickbare Links'],
+            ['notice', '📣 Startmeldung', 'Hinweis nach dem Laden (fertige Lehrgänge, Ausbauten …)'],
+            ['mapnotice', '📍 Meldung auf der Karte', 'anklickbar: 🚑 Sprechwünsche und 🔥 Ausbreitungen'],
+            ['darkmap', '🌙 Dunkle Karte', 'Karte abdunkeln – wirkt sofort', false],
+        ]],
+        ['🚨 Einsatzfenster', [
+            ['aao', '👉 AAO-Vorschlag', 'welche AAO-Knöpfe zum Einsatz passen'],
+            ['ems', '🚑 Rettungsdienst-Vorschlag', 'RTW, NEF, GRTW … für die Patienten'],
+            ['hlf', '👥 HLF bei fehlendem Personal', 'füllt fehlende Feuerwehrleute mit HLF auf'],
+            ['care', '🏕️ Betreuung & Verpflegung', 'Bedarf und passende Knöpfe'],
+            ['mextra', '🕓 Zusatzangaben', 'Entstehungszeit, Fahrzeugtyp, Zähler der Auswahl'],
+            ['arrival', '🏁 Längste Anfahrt', 'wann das letzte gewählte Fahrzeug da ist'],
+            ['slf', '⚠️ SLF-Warnung', 'wenn ein AAO-Knopf ein SLF statt eines LF auswählt'],
+        ]],
+        ['📻 Sprechwünsche & Texte', [
+            ['swcount', '🚑 Zähler in der Kopfleiste', 'Fahrzeuge mit Sprechwunsch'],
+            ['swchain', '⏭️ Sprechwunsch-Kette', 'öffnet nach deiner Zielwahl das nächste Fahrzeug'],
+            ['expchain', '🔥 Ausbreitungs-Kette', 'öffnet nach deinem Alarmieren den nächsten Einsatz mit Ausbreitung'],
+            ['swhospital', '⭐ Krankenhaus-Tipp', 'markiert das passende Krankenhaus'],
+            ['texts', '📝 Textvorlagen', 'Knopf im Chat und bei Nachrichten – abschicken musst du'],
+        ]],
+        ['🤝 Verband', [
+            ['activity', '📊 Verbands-Aktivität', 'nur für Verbands-Admins, Co-Admins und Gründer'],
+        ]],
+    ];
+    const FEATURE_LIST = FEATURES.flatMap(([, l]) => l);
+    function featOn(key, stored = GM_getValue(FEAT_KEY, null)) {
+        const f = FEATURE_LIST.find(([k]) => k === key);
+        const v = (stored || {})[key];
+        return typeof v === 'boolean' ? v : !(f && f[3] === false);
+    }
+
+    // ---- 🌙 Dunkle Karte: nur die Kartenbilder umfärben, Symbole der Wachen und Einsätze bleiben wie sie sind ----
+    function applyDarkMap(on) {
+        const old = document.getElementById('lwp-darkmap');
+        if (!on) { if (old) old.remove(); return; }
+        if (old) return;
+        const st = document.createElement('style');
+        st.id = 'lwp-darkmap';
+        st.textContent = '.leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.85) contrast(.9)}';
+        document.head.appendChild(st);
+    }
+
+    // ---- 📝 Textvorlagen ----
+    const TEXTS_KEY = 'lwp_texts'; // [{ id, title, text }] – im Geräte-Abgleich
+    const loadTexts = () => { const l = GM_getValue(TEXTS_KEY, null); return Array.isArray(l) ? l : []; };
+    // Text an der Schreibmarke einsetzen; einzeiliges Feld (Chat) verträgt keine Zeilenumbrüche → { value, pos }
+    function insertText(value, start, end, text, singleLine) {
+        const t = singleLine ? String(text).replace(/\s*\n\s*/g, ' ').trim() : String(text);
+        const pre = value.slice(0, start);
+        const gap = singleLine && pre && !/\s$/.test(pre) ? ' ' : '';
+        return { value: pre + gap + t + value.slice(end), pos: (pre + gap + t).length };
+    }
+    function attachTexts(field, place) {
+        if (!field || document.getElementById('lwp-texts')) return;
+        const single = field.tagName === 'INPUT';
+        const wrap = document.createElement('span');
+        wrap.id = 'lwp-texts';
+        wrap.style.cssText = 'position:relative;display:inline-block;margin:2px 0';
+        wrap.innerHTML = '<button type="button" class="btn btn-default btn-xs" title="Textvorlage einsetzen (Wachenplaner) – abschicken musst du selbst">📝 Vorlagen</button>';
+        place(wrap);
+        const menu = document.createElement('div');
+        menu.id = 'lwp-texts-menu';
+        menu.style.cssText = 'display:none;position:fixed;z-index:9999;max-width:320px;max-height:50vh;overflow:auto;background:#fff;color:#222;border:1px solid #888;border-radius:4px;padding:4px;box-shadow:0 2px 8px rgba(0,0,0,.4)';
+        document.body.appendChild(menu);
+        const btn = wrap.querySelector('button');
+        const close = () => { menu.style.display = 'none'; };
+        btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (menu.style.display !== 'none') { close(); return; }
+            const list = loadTexts().filter((x) => x.text);
+            menu.innerHTML = list.map((x, i) => `<button type="button" class="btn btn-default btn-sm" data-i="${i}" title="${esc(x.text)}" style="display:block;width:100%;text-align:left;margin:2px 0;white-space:normal">${esc(x.title || x.text.slice(0, 40))}</button>`).join('')
+                || '<div style="padding:6px">Noch keine Vorlagen. Anlegen: 📋 Wachenplaner → ⚙️ Einstellungen → 📝 Textvorlagen.</div>';
+            menu.style.display = 'block';
+            const r = btn.getBoundingClientRect();
+            const h = menu.offsetHeight;
+            menu.style.left = `${Math.max(4, Math.min(r.left, innerWidth - menu.offsetWidth - 4))}px`;
+            menu.style.top = `${r.bottom + h + 4 <= innerHeight ? r.bottom + 2 : Math.max(4, r.top - h - 2)}px`;
+            menu.onclick = (ev) => {
+                const b = ev.target.closest('button[data-i]');
+                if (!b) return;
+                const s = field.selectionStart === null || field.selectionStart === undefined ? field.value.length : field.selectionStart;
+                const n = insertText(field.value, s, field.selectionEnd === null || field.selectionEnd === undefined ? s : field.selectionEnd, list[Number(b.dataset.i)].text, single);
+                field.value = n.value;
+                field.dispatchEvent(new Event('input', { bubbles: true }));
+                field.focus();
+                field.setSelectionRange(n.pos, n.pos);
+                close();
+            };
+        });
+        document.addEventListener('click', (e) => { if (!menu.contains(e.target)) close(); });
+        window.addEventListener('scroll', (e) => { if (e.target !== menu) close(); }, true);
+    }
+    function initChatTexts() {
+        const f = document.getElementById('alliance_chat_message');
+        const form = f && f.closest('form');
+        if (form) attachTexts(f, (w) => form.insertAdjacentElement('afterend', w));
+    }
+    function initMessageTexts() {
+        const f = document.querySelector('textarea#message_body, textarea[name="message[body]"]');
+        if (f) attachTexts(f, (w) => f.insertAdjacentElement('beforebegin', w));
+    }
+
+    // ---- Reiter ----
+    function renderEinstellungenTab() {
+        const st = GM_getValue(FEAT_KEY, null);
+        const rows = FEATURES.map(([group, list]) => `<tr><th colspan="3">${group}</th></tr>${list.map(([k, name, info]) => {
+            const on = featOn(k, st);
+            return `<tr><td style="white-space:nowrap"><button type="button" class="btn btn-xs ${on ? 'btn-success' : 'btn-default'}" data-lwp-feat="${k}" aria-pressed="${on}" style="min-width:72px">${on ? '✅ An' : '⏸️ Aus'}</button></td><td><b>${name}</b></td><td class="lwp-sub">${esc(info)}</td></tr>`;
+        }).join('')}`).join('');
+        const texts = loadTexts().map((x) => `<div data-lwp-text="${esc(x.id)}" style="margin:0 0 10px">
+            <div style="display:flex;gap:6px;margin-bottom:3px"><input type="text" class="form-control input-sm" data-f="title" maxlength="60" placeholder="Name, z. B. Danke" value="${esc(x.title)}">
+            <button type="button" class="btn btn-default btn-sm" data-lwp-textdel="${esc(x.id)}">🗑️ Löschen</button></div>
+            <textarea class="form-control input-sm" data-f="text" rows="2" placeholder="Text">${esc(x.text)}</textarea></div>`).join('');
+        return `<div class="lwp-scroll">
+            ${ov.featChanged ? statusLine('warn', '<b>Geändert.</b> Wirkt nach dem Neuladen der Spielseite.', '<button type="button" class="btn btn-danger btn-xs" data-lwp-pagereload>🔄 Jetzt neu laden</button>') : ''}
+            <p class="lwp-sub" style="margin:8px 0">Gilt nur für dieses Gerät. Ausschalten löscht keine Daten.</p>
+            <table class="lwp-table">${rows}</table>
+            <p style="margin:10px 0">🚨 ${aaoSwapSelect()}</p>
+            ${section('texts', `📝 Textvorlagen (${loadTexts().length})`, `<p class="lwp-sub">Speichert beim Verlassen des Feldes und gilt auf allen Geräten mit Abgleich. Im Chat wird alles in eine Zeile gesetzt.</p>${texts}
+                <button type="button" class="btn btn-default btn-sm" data-lwp-textadd>➕ Neue Vorlage</button>`)}
+        </div>`;
+    }
+    function einstellungenClick(t) {
+        const f = t.closest('[data-lwp-feat]');
+        if (f) {
+            const k = f.dataset.lwpFeat;
+            const on = !featOn(k);
+            GM_setValue(FEAT_KEY, { ...(GM_getValue(FEAT_KEY, null) || {}), [k]: on });
+            if (k === 'darkmap') applyDarkMap(on); else ov.featChanged = true;
+            renderKeepScroll();
+            return true;
+        }
+        if (t.closest('[data-lwp-pagereload]')) { location.reload(); return true; }
+        if (t.closest('[data-lwp-textadd]')) {
+            setSyncedSetting(TEXTS_KEY, [...loadTexts(), { id: `t${Date.now().toString(36)}`, title: '', text: '' }]);
+            (ov.secOpen = ov.secOpen || {}).texts = true;
+            renderKeepScroll();
+            return true;
+        }
+        const d = t.closest('[data-lwp-textdel]');
+        if (d) {
+            const x = loadTexts().find((y) => y.id === d.dataset.lwpTextdel);
+            if (x && (x.title || x.text) && !confirm(`Vorlage „${x.title || x.text.slice(0, 40)}“ löschen?`)) return true;
+            setSyncedSetting(TEXTS_KEY, loadTexts().filter((y) => y.id !== d.dataset.lwpTextdel));
+            renderKeepScroll();
+            return true;
+        }
+        return false;
+    }
+    function einstellungenChange(t) {
+        const row = t.closest('[data-lwp-text]');
+        if (!row || !t.dataset.f) return false;
+        setSyncedSetting(TEXTS_KEY, loadTexts().map((x) => (x.id === row.dataset.lwpText ? { ...x, [t.dataset.f]: t.value } : x)));
+        return true;
+    }
+    // Neu zeichnen, ohne nach oben zu springen
+    function renderKeepScroll() {
+        const top = (s) => { const e = ov.el.querySelector(s); return e ? e.scrollTop : 0; };
+        const a = top('.lwp-modal'); const b = top('.lwp-scroll');
+        renderOverview();
+        const m = ov.el.querySelector('.lwp-modal'); if (m) m.scrollTop = a;
+        const s = ov.el.querySelector('.lwp-scroll'); if (s) s.scrollTop = b;
+    }
+    // ---------------------------------------------------------------
+    // Reiter „💶 Credits“ (v0.62.0) – nur lesen
+    // 1. Tagesübersicht: /credits/daily (heute) bzw. ?page=-1 (gestern) … nach Bereichen zusammengefasst
+    // 2. Baukosten-Rechner: Preise aus dem Bauformular /buildings/new, Anstieg nach Formel
+    // Im Spiel geprüft 25.12.2026: Tabelle Credits | Ø | Anzahl | Beschreibung, Werte in td[sortvalue]; Ausgaben negativ.
+    // Bauknöpfe id="build_credits_<Typ>" „Bauen 840.088 Credits“. Formeln: Baukostenrechner aus jxn-30/LSS-Scripts,
+    // passend zu den Spielpreisen bei 35 Feuerwachen (840.088) und 6 THW (480.735).
+    // ---------------------------------------------------------------
+    function dailyParse(html) {
+        const out = [];
+        for (const tr of String(html).split(/<tr[\s>]/i).slice(1)) {
+            const v = [...tr.matchAll(/<td[^>]*?\ssortvalue="([^"]*)"/gi)].map((m) => actDecode(m[1]));
+            if (v.length < 4 || !isFinite(Number(v[0])) || v[0] === '') continue;
+            out.push({ sum: Number(v[0]), n: Number(v[2]) || 0, text: v[3] });
+        }
+        return out;
+    }
+    const DAILY_GROUPS = { einsatz: '🚨 Einsätze', rd: '🚑 Patienten', pol: '🚓 Gefangene', bonus: '🎁 Bonus & Aufgaben',
+        ausbau: '🏗️ Ausbau & Erweiterungen', bau: '🏠 Neue Gebäude', fzg: '🚒 Fahrzeuge kaufen', umr: '🔧 Umrüsten', aus: '💸 Sonstige Ausgaben' };
+    function dailyGroupOf(r) {
+        const t = r.text;
+        if (r.sum < 0) {
+            const end = t.split(' - ').pop(); // davor steht oft der Wachenname
+            if (/umgerüstet/i.test(t)) return 'umr';
+            if (/erweiter|ausgebaut|ausbau/i.test(end)) return 'ausbau';
+            if (/gebäude|gebaut/i.test(end)) return 'bau';
+            if (/fahrzeug|gekauft/i.test(end)) return 'fzg';
+            return 'aus';
+        }
+        if (/^Patienten |^Intensivverlegung|Verbandseinlieferung/.test(t)) return 'rd';
+        if (/^Gefangene/.test(t)) return 'pol';
+        if (/Login-Bonus|^Erfüllte Aufgabe/.test(t)) return 'bonus';
+        return 'einsatz';
+    }
+    // → { plus, minus, cancelled, groups: [{ k, sum, n, items }] } (Einnahmen zuerst, je absteigend)
+    function dailySummary(rows) {
+        const g = {};
+        let cancelled = 0;
+        for (const r of rows) {
+            if (r.sum === 0 && / - Abgebrochen$/.test(r.text)) { cancelled += r.n; continue; }
+            const k = dailyGroupOf(r);
+            const x = g[k] = g[k] || { k, sum: 0, n: 0, by: {} };
+            x.sum += r.sum; x.n += r.n;
+            const y = x.by[r.text] = x.by[r.text] || { text: r.text, sum: 0, n: 0 };
+            y.sum += r.sum; y.n += r.n;
+        }
+        const groups = Object.values(g).map(({ by, ...x }) => ({ ...x, items: Object.values(by).sort((a, b) => Math.abs(b.sum) - Math.abs(a.sum)) }))
+            .sort((a, b) => b.sum - a.sum);
+        const total = (f) => groups.filter((x) => f(x.sum)).reduce((s, x) => s + x.sum, 0);
+        return { plus: total((s) => s > 0), minus: total((s) => s < 0), cancelled, groups };
+    }
+
+    // Preis des n-ten Gebäudes (n = wievieltes du damit hast); ohne Formel bleibt der Preis gleich
+    const priceFw = (n) => 1e5 + 2e5 * Math.log2(Math.max(1, n - 23));
+    const priceBerg = (n) => 1e5 + 1e5 * Math.log(Math.max(1, n - 10)) / Math.log(5);
+    const BUILD_FORMULAS = {
+        0: priceFw, 6: priceFw, 18: (n) => Math.min(priceFw(n) / 2, 1e6), 19: (n) => Math.min(priceFw(n) / 2, 1e6),
+        9: (n) => 2e5 + 1e5 * Math.log2(Math.max(1, n)), 25: priceBerg, 26: priceBerg,
+    };
+    const BUILD_COUNT_WITH = { 0: [0, 18], 18: [0, 18], 6: [6, 19], 19: [6, 19] }; // Kleinwachen zählen mit
+    // Nächste Preise. live = Preis im Bauformular (immer der erste). Passt die Formel nicht dazu → sure = false, Preis bleibt gleich
+    function buildCosts(type, have, live, count) {
+        const f = BUILD_FORMULAS[type];
+        const near = (n) => Math.abs(f(n) - live) <= 1.5;
+        let start = null;
+        if (f) {
+            if (near(have + 1)) start = have + 1;
+            else for (let n = 1; n <= 3000 && start === null; n++) if (f(n) > (type === 9 ? 2e5 : f(1)) && near(n)) start = n;
+        }
+        const prices = Array.from({ length: Math.max(0, count) }, (_, i) => (i === 0 || start === null ? live : Math.round(f(start + i))));
+        return { prices, sum: prices.reduce((s, p) => s + p, 0), sure: !f || start !== null, rising: !!f };
+    }
+    // Wie viele davon reicht das Geld?
+    function buildAffordable(type, have, live, credits) {
+        if (!(live > 0) || !(credits >= live)) return 0;
+        let left = credits; let n = 0;
+        for (const p of buildCosts(type, have, live, 200).prices) { if (p > left) break; left -= p; n++; }
+        return n;
+    }
+
+    const geld = { day: 0, days: {}, week: null, prices: null, type: null, n: 5, err: '', busy: false };
+    const dayUrl = (d) => `/credits/daily${d ? `?page=${d}` : ''}`;
+    const geldText = async (url) => { const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store' }); if (r.ok === false) throw new Error(`HTTP ${r.status}`); return r.text(); };
+    async function geldDay(d) {
+        if (geld.days[d]) return geld.days[d];
+        const html = await geldText(dayUrl(d));
+        if (!/Beschreibung/.test(html)) throw new Error('Tagesübersicht nicht lesbar');
+        return (geld.days[d] = dailyParse(html));
+    }
+    async function geldRun(fn) {
+        if (geld.busy) return;
+        geld.busy = true; geld.err = '';
+        const draw = () => { if (ov.el && ov.tab === 'geld' && ov.el.style.display !== 'none') renderKeepScroll(); };
+        draw();
+        try { await fn(); } catch (e) { geld.err = e.message || 'Fehler beim Laden'; }
+        geld.busy = false;
+        draw();
+    }
+    const geldLoad = () => geldRun(async () => {
+        await geldDay(geld.day);
+        if (geld.prices) return;
+        const doc = new DOMParser().parseFromString(await geldText('/buildings/new'), 'text/html');
+        const p = {};
+        for (const b of doc.querySelectorAll('[id^="build_credits_"]')) {
+            const n = Number(String(b.value || b.textContent || '').replace(/\D/g, ''));
+            if (n > 0) p[b.id.slice(14)] = n;
+        }
+        if (!Object.keys(p).length) throw new Error('Baupreise nicht lesbar');
+        geld.prices = p;
+    });
+    const geldWeek = () => geldRun(async () => {
+        const all = [];
+        for (let d = 0; d > -7; d--) {
+            if (!geld.days[d] && d) await new Promise((r) => setTimeout(r, 400));
+            all.push(...await geldDay(d));
+        }
+        geld.week = all;
+    });
+
+    function dailyHtml(rows, week) {
+        const s = dailySummary(rows);
+        const m = (n) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${fmtCredits(Math.abs(n))}`;
+        const line = (x) => `<tr><td>${esc(x.text)}</td><td class="lwp-right">${x.n}×</td><td class="lwp-right">${m(x.sum)}</td></tr>`;
+        const grp = s.groups.map((g) => `<details><summary style="display:flex;gap:10px;padding:5px 0;cursor:pointer"><span style="flex:1">${DAILY_GROUPS[g.k]} <span class="lwp-sub">${g.n}× · Ø ${fmtCredits(Math.round(Math.abs(g.sum) / Math.max(1, g.n)))}</span></span><b>${m(g.sum)}</b></summary>
+            <table class="lwp-table">${g.items.slice(0, 15).map(line).join('')}${g.items.length > 15 ? `<tr><td colspan="3" class="lwp-sub">… und ${g.items.length - 15} weitere</td></tr>` : ''}</table></details>`).join('');
+        return `<p style="margin:8px 0"><b>➕ ${fmtCredits(s.plus)} verdient · ➖ ${fmtCredits(-s.minus)} ausgegeben · = ${m(s.plus + s.minus)}</b>${week ? ` <span class="lwp-sub">· Ø ${fmtCredits(Math.round(s.plus / 7))} verdient je Tag</span>` : ''}</p>
+            ${grp || '<p class="lwp-empty">An diesem Tag keine Buchungen.</p>'}${s.cancelled ? `<p class="lwp-sub">${pl(s.cancelled, 'Einsatz', 'Einsätze')} ohne Credits abgebrochen</p>` : ''}`;
+    }
+    function costHtml() {
+        if (!geld.prices) return `<p class="lwp-empty">${geld.err ? '🛑 Preise nicht geladen.' : '⏳ Lade Preise …'}</p>`;
+        const cat = { ...CATALOG_BUILTIN.buildings, ...((ov.catalog || {}).buildings || {}) };
+        const types = Object.keys(geld.prices).filter((t) => cat[t]).sort((a, b) => cat[a].caption.localeCompare(cat[b].caption, 'de'));
+        const t = types.includes(String(geld.type)) ? String(geld.type) : types.includes('0') ? '0' : types[0];
+        const count = (l) => (ov.buildings || []).filter((b) => l.includes(Number(b.building_type))).length;
+        const have = count(BUILD_COUNT_WITH[t] || [Number(t)]);
+        const c = buildCosts(Number(t), have, geld.prices[t], geld.n);
+        const afford = ov.credits === null ? null : buildAffordable(Number(t), have, geld.prices[t], ov.credits);
+        return `<div class="lwp-toolbar"><select class="form-control input-sm" data-lwp-costtype aria-label="Gebäude" style="width:auto">${types.map((x) => `<option value="${x}"${x === t ? ' selected' : ''}>${esc(cat[x].caption)}</option>`).join('')}</select>
+            <label>Anzahl <input type="number" class="form-control input-sm" data-lwp-costn min="1" max="100" value="${geld.n}" style="display:inline-block;width:75px"></label></div>
+            <p style="margin:8px 0"><b>${geld.n}× ${esc(cat[t].caption)} = ${fmtCredits(c.sum)} Credits</b>${afford === null ? '' : ` <span class="lwp-sub">· dein Geld reicht für ${afford >= 200 ? 'über 200' : afford}</span>`}</p>
+            ${c.sure ? '' : statusLine('warn', 'Nur der erste Preis ist sicher: Die Formel passt nicht mehr zum Spiel.')}
+            <p class="lwp-sub">${c.rising ? `Einzelpreise: ${c.prices.slice(0, 20).map(fmtCredits).join(' · ')}${c.prices.length > 20 ? ' …' : ''}` : `je ${fmtCredits(geld.prices[t])}, Preis steigt nicht`}. Ohne Ausbau, Erweiterungen und Fahrzeuge.</p>`;
+    }
+    function renderGeldTab() {
+        if (!geld.busy && !geld.err && (!geld.days[geld.day] || !geld.prices)) setTimeout(geldLoad, 0);
+        const d = new Date(); d.setDate(d.getDate() + geld.day);
+        const rows = geld.week || geld.days[geld.day];
+        const name = geld.week ? 'Letzte 7 Tage' : `${geld.day === 0 ? 'Heute, ' : geld.day === -1 ? 'Gestern, ' : ''}${d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' })}`;
+        const b = (a, l, off) => `<button type="button" class="btn btn-default btn-sm" data-lwp-geld="${a}"${off || geld.busy ? ' disabled' : ''}>${l}</button>`;
+        return `<div class="lwp-scroll">
+            ${geld.err ? statusLine('bad', esc(geld.err), b('reload', '🔄 Nochmal')) : ''}
+            ${section('geld-tag', '💶 Tagesübersicht', `<div class="lwp-toolbar">${b('prev', '◀ Tag davor')}<b>${name}</b>${b('next', 'Tag danach ▶', geld.day === 0 && !geld.week)}${b('week', '📅 7 Tage')}${b('reload', '🔄 Neu')}</div>
+                ${rows ? dailyHtml(rows, !!geld.week) : `<p class="lwp-empty">${geld.err ? '' : '⏳ Lade Tagesübersicht …'}</p>`}`)}
+            ${section('geld-bau', '🧮 Baukosten-Rechner', costHtml())}
+        </div>`;
+    }
+    function geldClick(t) {
+        const b = t.closest('[data-lwp-geld]');
+        if (!b) return false;
+        const a = b.dataset.lwpGeld;
+        geld.err = '';
+        if (a === 'week') { geldWeek(); return true; }
+        if (a === 'reload') { geld.days = {}; geld.prices = null; if (geld.week) { geldWeek(); return true; } }
+        else if (geld.week) geld.week = null;
+        else geld.day = Math.min(0, geld.day + (a === 'prev' ? -1 : 1));
+        renderKeepScroll();
+        return true;
+    }
+    function geldChange(t) {
+        if (t.matches('[data-lwp-costtype]')) geld.type = t.value;
+        else if (t.matches('[data-lwp-costn]')) geld.n = Math.min(100, Math.max(1, Math.round(Number(t.value)) || 1));
+        else return false;
+        renderKeepScroll();
+        return true;
+    }
+    // ---------------------------------------------------------------
+    // Einsatzfenster (v0.62.0) – nur Anzeige, hakt nichts an oder ab
+    // - 🏁 Längste Anfahrt der gewählten Fahrzeuge neben den Alarm-Knöpfen
+    // - ⚠️ SLF (Typ 167, höchstens 2 Leute) zählt für AAO als LF → warnen, wenn ein AAO-Knopf eins auswählt
+    // Im Spiel geprüft 25.12.2026: Zelle #vehicle_sort_<Fahrzeug> mit sortvalue = Sekunden (198 = „03 Min. 18 Sek.“);
+    // noch nicht berechnet = sehr große Zahl
+    // ---------------------------------------------------------------
+    const SLF_TYPE = '167';
+    const fmtDrive = (s) => (s < 3600 ? `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')} Min.` : `${Math.floor(s / 3600)} Std. ${Math.round((s % 3600) / 60)} Min.`);
+    // list: [{ sec, name }] → Text oder ''
+    function arrivalText(list) {
+        if (!list.length) return '';
+        const ok = list.filter((x) => isFinite(x.sec) && x.sec >= 0 && x.sec < 1e6);
+        const open = list.length - ok.length;
+        if (!ok.length) return '🏁 Anfahrt noch nicht berechnet';
+        const max = ok.reduce((a, b) => (b.sec > a.sec ? b : a));
+        const min = ok.reduce((a, b) => (b.sec < a.sec ? b : a));
+        return `🏁 letztes Fahrzeug in ${fmtDrive(Math.floor(max.sec))}${max.name ? ` (${max.name})` : ''}${ok.length > 1 ? ` · erstes in ${fmtDrive(Math.floor(min.sec))}` : ''}${open ? ` · ${open} ohne Zeit` : ''}`;
+    }
+    async function initArrival() {
+        const btns = document.getElementById('dispatch_buttons');
+        const wantTime = featOn('arrival') && !(await lssmModuleActive('extendedCallWindow'));
+        const wantSlf = featOn('slf');
+        if (!btns || (!wantTime && !wantSlf) || document.getElementById('lwp-arrival')) return;
+        const box = document.createElement('div');
+        box.id = 'lwp-arrival';
+        box.style.cssText = 'font-size:12px;margin-bottom:3px';
+        const cnt = document.getElementById('lwp-selcount');
+        if (cnt) cnt.insertAdjacentElement('afterend', box); else btns.insertAdjacentElement('afterbegin', box);
+        const checked = () => [...new Map([...document.querySelectorAll('input.vehicle_checkbox:checked')].map((c) => [c.value, c])).values()];
+        const slfIds = () => checked().filter((c) => c.getAttribute('vehicle_type_id') === SLF_TYPE).map((c) => c.value);
+        // Merken, welche SLF ein AAO-Knopf dazugeholt hat (selbst angehakte nicht melden)
+        const byAao = new Set();
+        let click = null;
+        const wanted = (id) => { const a = ((GM_getValue(AAOLIST_KEY, null) || {}).list || []).find((x) => String(x.id) === String(id)); return !!(a && a.vehicle_types && a.vehicle_types[SLF_TYPE]); };
+        const collect = () => { if (click) for (const id of slfIds()) if (!click.before.has(id)) byAao.add(id); };
+        if (wantSlf) document.addEventListener('click', (e) => {
+            const b = e.target.closest && e.target.closest('a[aao_id]');
+            collect();
+            click = b && !wanted(b.getAttribute('aao_id')) ? { before: new Set(slfIds()), t: Date.now() } : null;
+        }, true);
+        let last = null;
+        const draw = () => {
+            const sel = checked();
+            if (click) { collect(); if (Date.now() - click.t > 1500) click = null; }
+            for (const id of byAao) if (!sel.some((c) => c.value === id)) byAao.delete(id);
+            const parts = [];
+            if (wantTime) parts.push(arrivalText(sel.map((c) => {
+                const cell = document.getElementById(`vehicle_sort_${c.value}`);
+                const v = cell ? cell.getAttribute('sortvalue') : null;
+                const tr = c.closest('tr');
+                const a = tr && tr.querySelector('a[href^="/vehicles/"]');
+                return { sec: v ? Number(v) : NaN, name: a ? a.textContent.trim().slice(0, 40) : '' };
+            })));
+            if (byAao.size) parts.push(`⚠️ AAO hat ${byAao.size}× SLF gewählt (nur 2 Leute, ein LF bringt bis zu 9) – bei Bedarf gegen ein LF tauschen`);
+            const txt = parts.filter(Boolean).join('\n');
+            if (txt === last) return;
+            last = txt;
+            box.style.whiteSpace = 'pre-line';
+            box.textContent = txt;
+        };
+        draw();
+        setInterval(() => { if (!document.hidden) draw(); }, 500);
+    }
+    // ---------------------------------------------------------------
+    // Meldung auf der Karte + Ausbreitungs-Kette (v0.62.0), Wunsch vom 25.12.2026
+    // - Karte: anklickbar „🚑 3 Sprechwünsche“ und „🔥 2 Ausbreitungen“ (öffnet Fahrzeug bzw. Einsatz)
+    // - Kette: Nach DEINEM Alarmieren öffnet sich der nächste Einsatz mit Ausbreitung. Alarmiert wird nie selbst.
+    // Im Spiel-Code gelesen 25.12.2026: Eine Ausbreitung kommt als radioMessage(e) mit e.additionalText (Text) und e.mission_id;
+    // das Spiel hängt „Zum Einsatz“ und a.radio_message_close[vehicle_id] („Verstanden“) an. „Verstanden“ entfernt nur die Zeile,
+    // ohne Anfrage ans Spiel. Alarmieren = Formular #mission-form → /missions/<id>/alarm; „und weiter“ setzt #next_mission.
+    // Die Liste liegt in sessionStorage: Hauptseite und Einsatzfenster (iframe) im selben Tab teilen sie sich.
+    // ---------------------------------------------------------------
+    const EXP_KEY = 'lwp_expansions';    // [{ m: Einsatz, v: Fahrzeug, t: seit, s: Reihenfolge, x: Text }]
+    const EXP_PEND = 'lwp_exp_pending';  // { from, next, ids, t }
+    const EXP_MAX_AGE = 3 * 3600000;
+    const EXP_FRESH = 60000;
+
+    // Funkspruch → Eintrag oder null (nur eigene Fahrzeuge)
+    function expFromMessage(e, me, now = Date.now()) {
+        const text = String((e && e.additionalText) || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+        if (!text || !(Number(e.mission_id) > 0)) return null;
+        if (e.user_id != null && me != null && String(e.user_id) !== String(me)) return null;
+        return { m: String(e.mission_id), v: String(e.id), t: now, s: now, x: text.slice(0, 160) };
+    }
+    const expAdd = (q, x) => (q.some((y) => y.m === x.m) ? q.map((y) => (y.m === x.m ? { ...y, v: x.v, t: x.t, x: x.x } : y)) : [...q, x].slice(-50));
+    // Alte und verschwundene Einsätze weg. known = Einsatz-IDs der Einsatzliste (null = Liste noch nicht geladen)
+    const expPrune = (q, known, now = Date.now()) => q.filter((x) => now - x.t < EXP_MAX_AGE && (!known || now - x.t < 60000 || known.has(x.m)));
+    const expSorted = (q) => [...q].sort((a, b) => a.s - b.s);
+    const expNext = (q, current) => (expSorted(q).find((x) => x.m !== String(current)) || {}).m || null;
+    // Nach dem Alarmieren weiterspringen? here = Einsatz dieser Seite, sent = eines der gewählten Fahrzeuge steht jetzt beim Einsatz
+    function expShouldJump(p, here, sent, now = Date.now()) {
+        if (!p || now - p.t > EXP_FRESH) return false;
+        return String(here) === p.from ? sent : !!p.next; // anderer Einsatz: nur wenn „Alarmieren und weiter“ geklickt war
+    }
+
+    const expRead = (key = EXP_KEY, def = []) => { try { return JSON.parse(sessionStorage.getItem(key) || 'null') || def; } catch (e) { return def; } };
+    const expWrite = (q, key = EXP_KEY) => { try { sessionStorage.setItem(key, JSON.stringify(q)); } catch (e) { /* Speicher voll/gesperrt */ } };
+    const expGo = (id) => { const href = `/missions/${id}`; if (/^\/missions\/\d+$/.test(href) && sprechLoopGuard(href)) location.href = href; };
+
+    // ---- Meldung auf der Karte ----
+    const mapNotice = {
+        items: {}, el: null,
+        set(key, text, title, onClick) {
+            if (text) this.items[key] = { text, title, onClick }; else delete this.items[key];
+            this.draw();
+        },
+        draw() {
+            if (!featOn('mapnotice')) return;
+            const map = document.getElementById('map');
+            if (!map) return;
+            if (!this.el || !this.el.isConnected) {
+                this.el = document.createElement('div');
+                this.el.id = 'lwp-mapnotice';
+                this.el.style.cssText = 'position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:1001;display:flex;flex-wrap:wrap;gap:6px;justify-content:center;max-width:calc(100% - 120px);pointer-events:none';
+                // Klick gehört dem Knopf, nicht der Karte (sonst Verschieben/Zoomen)
+                for (const ev of ['click', 'dblclick', 'mousedown', 'pointerdown', 'touchstart', 'wheel']) this.el.addEventListener(ev, (e) => e.stopPropagation(), { passive: true });
+                map.appendChild(this.el);
+            }
+            const sig = JSON.stringify(Object.entries(this.items).map(([k, x]) => [k, x.text, x.title]));
+            if (this.el.dataset.sig === sig) return;
+            this.el.dataset.sig = sig;
+            this.el.replaceChildren(...['sw', 'exp'].filter((k) => this.items[k]).map((k) => {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'btn btn-default';
+                b.dataset.k = k;
+                b.style.cssText = 'pointer-events:auto;font-weight:bold;border:2px solid #222;background:#fff;color:#222;box-shadow:0 2px 6px rgba(0,0,0,.5)';
+                b.textContent = this.items[k].text;
+                b.title = this.items[k].title;
+                b.addEventListener('click', () => this.items[k] && this.items[k].onClick());
+                return b;
+            }));
+        },
+    };
+    const openInGame = (url) => { const w = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window; if (typeof w.lightboxOpen === 'function') w.lightboxOpen(url); else location.href = url; };
+
+    // ---- Hauptseite: Ausbreitungen sammeln und anzeigen ----
+    function initExpansions() {
+        if (!featOn('mapnotice') && !featOn('expchain')) return;
+        const w = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+        const rows = () => [...document.querySelectorAll('#radio_messages_important li')].filter((li) => li.querySelector('.radio_message_close'));
+        const missionOf = (li) => { const a = li.querySelector('a.mission-radio-button'); return ((a && a.getAttribute('href') || '').match(/\/missions\/(\d+)/) || [])[1]; };
+        const known = () => { const l = document.querySelectorAll('.missionSideBarEntry[mission_id]'); return l.length ? new Set([...l].map((x) => x.getAttribute('mission_id'))) : null; };
+        const name = (id) => { const c = document.getElementById(`mission_caption_${id}`); return c ? (c.firstChild && c.firstChild.nodeValue || c.textContent).replace(/,\s*$/, '').trim() : `Einsatz ${id}`; };
+        let before = expRead();
+        const draw = () => {
+            const cur = expRead();
+            const q = expPrune(cur, known());
+            if (q.length !== cur.length) expWrite(q);
+            // im Einsatzfenster erledigt → Funkzeile wie bei „Verstanden“ ausblenden (nur Ausbreitungen, keine Sprechwünsche)
+            for (const o of before) if (!q.some((x) => x.m === o.m)) for (const li of rows()) if (missionOf(li) === o.m) li.remove();
+            before = q;
+            const list = expSorted(q);
+            mapNotice.set('exp', q.length ? `🔥 ${pl(q.length, 'Ausbreitung', 'Ausbreitungen')}` : '', list.map((x) => `${name(x.m)}: ${x.x}`).join('\n'), () => { const n = expNext(expRead(), null); if (n) openInGame(`/missions/${n}`); });
+        };
+        // Schon vor dem Start des Scripts gemeldet
+        for (const li of rows()) {
+            const m = missionOf(li);
+            if (m) expWrite(expAdd(expRead(), { m, v: li.querySelector('.radio_message_close').getAttribute('vehicle_id'), t: Date.now(), s: Date.now(), x: 'Ausbreitung' }));
+        }
+        const orig = w.radioMessage;
+        if (typeof orig === 'function') {
+            w.radioMessage = function (e) {
+                try { const x = expFromMessage(e, w.user_id); if (x) { expWrite(expAdd(expRead(), x)); draw(); } } catch (err) { /* nur Anzeige */ }
+                return orig.apply(this, arguments);
+            };
+        }
+        document.addEventListener('click', (e) => {
+            const b = e.target.closest && e.target.closest('.radio_message_close');
+            const li = b && b.closest('li');
+            const m = li && missionOf(li);
+            if (m) { expWrite(expRead().filter((x) => x.m !== m)); draw(); }
+        }, true);
+        window.addEventListener('storage', (e) => { if (e.key === EXP_KEY) draw(); });
+        draw();
+        setInterval(() => { if (!document.hidden) draw(); }, 3000);
+    }
+
+    // ---- Einsatzfenster: Kette ----
+    function initExpansionChain(id) {
+        if (!featOn('expchain')) return;
+        const pend = expRead(EXP_PEND, null);
+        if (pend) {
+            sessionStorage.removeItem(EXP_PEND); // gilt nur für genau eine Seite
+            const here = [...document.querySelectorAll('#mission_vehicle_driving a[href], #mission_vehicle_at_mission a[href]')].map((a) => (a.getAttribute('href').match(/^\/vehicles\/(\d+)/) || [])[1]);
+            const sent = pend.ids.some((v) => here.includes(v));
+            if (expShouldJump(pend, id, sent)) {
+                const q = expRead().filter((x) => x.m !== pend.from);
+                expWrite(q);
+                const n = expNext(q, pend.from);
+                if (n && n !== String(id)) { expGo(n); return; }
+            }
+        }
+        const mine = () => expRead().some((x) => x.m === String(id));
+        if (!mine()) return;
+        document.addEventListener('click', (e) => {
+            const b = e.target.closest && e.target.closest('#alert_btn, #mission_alarm_btn, #mission_alarm_btn_mobile, .alert_next, .alert_next_alliance');
+            if (!b || !mine()) return;
+            const ids = [...new Set([...document.querySelectorAll('input.vehicle_checkbox:checked')].map((c) => String(c.value)))];
+            if (ids.length) expWrite({ from: String(id), next: b.matches('.alert_next, .alert_next_alliance'), ids, t: Date.now() }, EXP_PEND);
+        }, true);
+        const h1 = document.getElementById('missionH1');
+        if (!h1 || document.getElementById('lwp-exp')) return;
+        const bar = document.createElement('div');
+        bar.id = 'lwp-exp';
+        bar.style.cssText = 'margin:4px 0;padding:5px 8px;border:2px solid #222;border-radius:4px;background:#fff;color:#222';
+        const draw = () => {
+            const q = expRead();
+            const cur = q.find((x) => x.m === String(id));
+            const more = q.length - (cur ? 1 : 0);
+            bar.innerHTML = `<b>🔥 Ausbreitung</b> ${cur ? esc(cur.x) : ''} · ${more ? `noch ${more} weitere, öffnet nach dem Alarmieren` : 'keine weitere'}
+                ${more ? '<button type="button" class="btn btn-default btn-xs" data-e="next" title="Diesen später bearbeiten">⏭️ Nächste</button>' : ''}
+                <button type="button" class="btn btn-default btn-xs" data-e="done" title="Meldung für diesen Einsatz weg, ohne zu alarmieren">✅ Erledigt</button>`;
+        };
+        draw();
+        window.addEventListener('storage', (e) => { if (e.key === EXP_KEY && bar.isConnected) draw(); });
+        bar.addEventListener('click', (e) => {
+            const b = e.target.closest('button[data-e]');
+            if (!b) return;
+            // Nächste = hinten anstellen, Erledigt = aus der Liste
+            const q = b.dataset.e === 'done' ? expRead().filter((x) => x.m !== String(id)) : expRead().map((x) => (x.m === String(id) ? { ...x, s: Date.now() } : x));
+            expWrite(q);
+            const n = expNext(q, id);
+            if (n) expGo(n); else bar.remove();
+        });
+        h1.insertAdjacentElement('afterend', bar);
+    }
     // Abgleich zwischen Geräten (nur mit Schlüssel): Hauptseite im Hintergrund (und alle 10 Min. fürs Einsatz-Protokoll), Wachenseite kurz abwarten (max. 4 s),
     // damit der Plan-Editor nicht mit einem veralteten Plan startet
     const syncFirst = (fn) => Promise.race([syncNow().catch(() => null), new Promise((r) => setTimeout(r, 4000))]).then(fn, fn);
-    if (!IS_MAIN || window.top !== window.self) initSprechwunsch().catch(() => null);
-    if (IS_MAIN) { addMenuEntry(); initCreditsInfo(); initSprechCounter(); initFmsWatch(); initCallList().catch(() => null); initBuildingFilter().catch(() => null); initChatExtras().catch(() => null); initNewBuildingMemory().catch(() => null); initStartNotice(); initMissionSeen(); initBuildSpacing(); initAllianceActivityAuto(); syncNow().catch(() => null); setInterval(() => syncNow().catch(() => null), 10 * 60 * 1000); }
+    if (missionMatch || missionAlarmMatch) initExpansionChain((missionMatch || missionAlarmMatch)[1]);
+    if (!IS_MESSAGE && !missionAlarmMatch && featOn('swchain') && (!IS_MAIN || window.top !== window.self)) initSprechwunsch().catch(() => null);
+    if (IS_MAIN) { addMenuEntry(); if (featOn('credits')) initCreditsInfo(); if (featOn('swcount') || featOn('mapnotice')) initSprechCounter(); initFmsWatch(); if (featOn('calllist')) initCallList().catch(() => null); if (featOn('bfilter')) initBuildingFilter().catch(() => null); if (featOn('chat')) initChatExtras().catch(() => null); if (featOn('texts')) initChatTexts(); applyDarkMap(featOn('darkmap')); initExpansions(); initNewBuildingMemory().catch(() => null); if (featOn('notice')) initStartNotice(); initMissionSeen(); initBuildSpacing(); if (featOn('activity')) initAllianceActivityAuto(); syncNow().catch(() => null); setInterval(() => syncNow().catch(() => null), 10 * 60 * 1000); }
+    else if (missionAlarmMatch) { /* nur Kette (oben) */ }
     else if (LEVEL_HASH) initLevel();
     else if (BUY_HASH) initBuy();
     else if (assignMatch) initAssign();
-    else if (missionMatch) { initMission(); initMissionExtras().catch(() => null); }
+    else if (missionMatch) { initMission(); (featOn('mextra') ? initMissionExtras().catch(() => null) : Promise.resolve()).then(initArrival).catch(() => null); }
     else if (IS_VEHICLE_FORM) prefillVehicleForm();
-    else if (IS_ALLIANCE_MEMBERS) initAllianceActivity();
-    else if (IS_SW_PAGE) initSwHospitalHint(); // Fahrzeugseite: Sprechwunsch-Kette (oben) + ⭐ Krankenhaus-Tipp
+    else if (IS_ALLIANCE_MEMBERS) { if (featOn('activity')) initAllianceActivity(); }
+    else if (IS_MESSAGE) { if (featOn('texts')) initMessageTexts(); }
+    else if (IS_SW_PAGE) { if (featOn('swhospital')) initSwHospitalHint(); } // Fahrzeugseite: Sprechwunsch-Kette (oben) + ⭐ Krankenhaus-Tipp
     else syncFirst(init);
 })();
