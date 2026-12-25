@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.59.0
+// @version      0.60.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -2182,7 +2182,7 @@
 .lwp-mini{display:flex;justify-content:flex-end;align-items:center;gap:6px;margin:-4px 0 6px}
 .lwp-chipline{flex-wrap:wrap;gap:6px}
 .lwp-chip[data-lvl]{color:inherit!important;display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:12px;background:rgba(127,127,127,.12);font-size:12.5px;white-space:nowrap;max-width:100%}
-@media (max-width:700px){.lwp-chip[data-lvl]{white-space:normal;flex-wrap:wrap}}
+@media (max-width:700px){.lwp-chip[data-lvl]{display:inline-block;white-space:normal}.lwp-aao-pick,.lwp-care-pick,.lwp-ems-pick,.lwp-pers-pick{max-width:max(100%,110px);white-space:normal!important;text-align:left}}
 .lwp-chip[data-lvl] .lwp-sym{font-size:15px}
 .lwp-chip.is-bad{background:rgba(200,40,40,.14)}.lwp-chip.is-warn,.lwp-chip.is-wip{background:rgba(224,161,0,.18)}.lwp-chip.is-ok{background:rgba(46,139,87,.14)}
 .lwp-aao-mark,.lwp-care-mark,.lwp-ems-mark,.lwp-pers-mark{display:inline-block;margin-right:4px;padding:0 5px;border-radius:3px;background:#1565c0;color:#fff;font-weight:700;box-shadow:0 0 0 1px #fff}
@@ -7251,7 +7251,13 @@ details.lwp-da-sec summary{cursor:pointer}
         return { open, rest: Object.fromEntries(EMS_KEYS.map((k) => [k, Math.max(0, all[k] - have[k])])) };
     }
     // Knöpfe wählen: möglichst viel Bedarf je Druck, überzählige Fahrzeuge kosten. free = freie Fahrzeuge der Alarmliste (null = unbekannt).
-    function emsPicks(need, open, aaos, free) {
+    // lead = LNA/OrgL, die schon da sind oder anfahren: von beiden reicht je Einsatz einer (v0.60, Meldung des Spielers: 6× MANV 10 = 6 LNA).
+    // Ein Knopf, der einen zweiten schicken würde, kommt nur dran, wenn es gar keinen anderen gibt.
+    const EMS_LEAD = { kdow_lna: 55, kdow_orgl: 56 };
+    const emsLeadOf = (a) => [...Object.keys(EMS_LEAD).filter((c) => Number((a.vehicle_classes || {})[c])),
+        ...Object.keys(EMS_LEAD).filter((c) => Object.entries(a.vehicle_types || {}).some(([k, n]) => Number(n) && aaoTypeKeyIds(k).includes(EMS_LEAD[c])))];
+    function emsPicks(need, open, aaos, free, lead = []) {
+        const led = new Set(lead);
         const stock = free ? { ...free } : null;
         const btns = aaos.map((a) => ({ a, b: emsButton(a) })).filter((x) => x.b).sort((x, y) => String(x.a.caption).localeCompare(String(y.a.caption), 'de', { numeric: true }));
         const left = { ...need };
@@ -7259,6 +7265,7 @@ details.lwp-da-sec summary{cursor:pointer}
         let manv = 0;
         while (sumVals(left) && picks.length < 200) {
             let best = null;
+            let twice = null;
             for (const { a, b } of btns) {
                 const types = Object.fromEntries(Object.entries(b.types).map(([t, n]) => [t, stock ? Math.min(n, stock[t] || 0) : n]));
                 const sup = emsSupply(types);
@@ -7266,19 +7273,25 @@ details.lwp-da-sec summary{cursor:pointer}
                 let over = 0.2 * (open >= 5 && !manv ? 0 : b.extra); // LNA, OrgL … im ersten MANV-Knopf erwünscht, danach leicht überzählig
                 for (const k of EMS_KEYS) { const g = Math.min(left[k], sup[k]); gain += g; over += 0.5 * (sup[k] - g); }
                 const score = gain / (1 + over);
-                if (gain && (!best || score > best.score + 1e-9)) best = { a, types, sup, score, extra: b.extra };
+                if (!gain) continue;
+                const x = { a, types, sup, score, extra: b.extra };
+                if (emsLeadOf(a).some((c) => led.has(c))) { if (!twice || score > twice.score + 1e-9) twice = x; } else if (!best || score > best.score + 1e-9) best = x;
             }
+            best = best || twice;
             if (!best) break;
             for (const k of EMS_KEYS) left[k] = Math.max(0, left[k] - best.sup[k]);
             if (stock) for (const [t, n] of Object.entries(best.types)) stock[t] = (stock[t] || 0) - n;
             if (best.extra) manv++;
+            for (const c of emsLeadOf(best.a)) led.add(c);
             picks.push(best);
         }
         for (let i = picks.length - 1; i >= 0; i--) { // durch spätere Drücke überflüssig geworden → streichen
             const sum = (without) => EMS_KEYS.map((k) => picks.reduce((s, x, j) => s + (j === without ? 0 : x.sup[k]), 0));
             if (sum(i).every((v, x) => v >= need[EMS_KEYS[x]] - left[EMS_KEYS[x]])) picks.splice(i, 1);
         }
-        return { picks: picks.map((x) => x.a), missing: left };
+        // Viele Drücke, weil ein Knopf nur mit RTW fehlt → Tipp
+        const onlyRtw = btns.some(({ b }) => !b.extra && Object.keys(b.types).join() === '28' && b.types[28] >= 5);
+        return { picks: picks.map((x) => x.a), missing: left, tip: picks.length >= 6 && !onlyRtw && need.r >= 15 };
     }
     function emsLine(need, plan, listed) {
         const names = { r: 'RTW', n: 'NEF', h: 'RTH' };
@@ -7287,7 +7300,7 @@ details.lwp-da-sec summary{cursor:pointer}
         const tip = 'Je unbehandeltem Patienten 1 RTW, NEF und RTH nach Wahrscheinlichkeit des Einsatzes geschätzt. Anfahrende Rettungsmittel sind abgezogen, ein NAW zählt als RTW + NEF.';
         if (!sumVals(need.rest)) return infoChip('ok', '🚑 Rettungsdienst reicht (fährt schon an)', tip);
         const miss = txt(plan.missing);
-        return infoChip(miss ? 'bad' : 'warn', `🚑 noch <b>${txt(need.rest)}</b>${plan.picks.length ? ` → ${aaoPickChips(plan.picks)}` : ''}${miss ? ` · ${listed ? 'nicht frei in der Fahrzeugliste' : 'kein Knopf für'}: ${miss}` : ''}`, tip);
+        return infoChip(miss ? 'bad' : 'warn', `🚑 noch <b>${txt(need.rest)}</b>${plan.picks.length ? ` → ${aaoPickChips(plan.picks)}` : ''}${miss ? ` · ${listed ? 'nicht frei in der Fahrzeugliste' : 'kein Knopf für'}: ${miss}` : ''}${plan.tip ? ' · 💡 ein AAO-Knopf nur mit 10 RTW spart Klicks' : ''}`, tip);
     }
     function patientLine(p, cur) {
         const now = typeof cur === 'number' ? cur : cur.n;
@@ -7607,7 +7620,9 @@ details.lwp-da-sec summary{cursor:pointer}
                     const free = {};
                     for (const cb of document.querySelectorAll('input.vehicle_checkbox[vehicle_type_id]')) { listed++; const t = cb.getAttribute('vehicle_type_id'); if (EMS_GIVES[t]) free[t] = (free[t] || 0) + 1; }
                     free[31] = (free[31] || 0) + (free[157] || 0); // RTH mit Winde fliegt auch als RTH
-                    rd = emsPicks(need.rest, need.open, aaos, listed ? free : null);
+                    const there = missionVehicleTypes(document);
+                    const lead = [...Object.keys(EMS_LEAD).filter((c) => there[EMS_LEAD[c]]), ...plannedPicks.flatMap(emsLeadOf)];
+                    rd = emsPicks(need.rest, need.open, aaos, listed ? free : null, lead);
                 }
                 const key = JSON.stringify([hlf && [hlf.need, hlf.exact, hlf.free, hlf.picks.map((a) => a.id)], need, rd && [rd.missing, rd.picks.map((a) => a.id)], cur, crew, ca, crewCare, ems, plan && [plan.rest, plan.missing, plan.picks.map((a) => a.id)]]);
                 if (key === last) return;
