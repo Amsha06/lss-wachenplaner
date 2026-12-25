@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.70.0
+// @version      0.71.2
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @license      Eigene Lizenz, siehe LICENSE.md
 // @match        https://www.leitstellenspiel.de/
@@ -1409,6 +1409,8 @@
         const prev = all[id];
         // Unverändert gutes Ergebnis nur einmal pro Stunde speichern (spart Schreiben bei jedem Einsatzfenster)
         if (ok && prev && prev.ok && Date.now() - prev.ts < 36e5) return;
+        // Derselbe Fehler noch einmal (Einsatzfenster prüfen öfter): merken reicht einmal, sonst würde ständig gespeichert
+        if (!ok && prev && !prev.ok && prev.detail === detail && Date.now() - prev.ts < 36e5) { if (!DIAG.has(`${SELFTEST_POINTS[id] || id}: ${detail}`)) diag(`${SELFTEST_POINTS[id] || id}: ${detail}`); return; }
         all[id] = { ok: !!ok, ts: Date.now(), since: ok ? null : (prev && !prev.ok ? prev.since : Date.now()), detail: ok ? '' : detail };
         GM_setValue(SELFTEST_KEY, all);
         if (!ok) diag(`${SELFTEST_POINTS[id] || id}: ${detail}`);
@@ -2459,6 +2461,23 @@ a.btn.lwp-cell.is-best::before{font-weight:700}
 .lwp-cells[data-lwp-mode="top"] a.lwp-cell.is-top,.lwp-cells[data-lwp-mode="all"] a.lwp-cell{display:block;text-align:left;padding:9px 12px;margin:0 0 6px}
 .lwp-cellmore{padding:7px 12px}
 }
+/* v0.71: Startmeldung; Handy: Knopf in der Kopfzeile, Meldung klappt darunter auf */
+#lwp-notice{position:fixed;right:16px;bottom:16px;width:min(440px,calc(100vw - 32px));z-index:9990;margin:0}
+#lwp-mob{display:flex;flex:none;margin:0 8px 0 4px;border-radius:5px;overflow:hidden;background:#fff}
+#lwp-mob button{min-width:38px;height:36px;padding:0 8px;border:0;background:#fff;color:#a01818;font-size:17px;font-weight:700;line-height:36px}
+#lwp-mob button[hidden]{display:none}
+#lwp-mob button+button{border-left:1px solid #c9a0a0;font-size:14px}
+#lwp-mob button[aria-expanded="true"]{background:#f3d9d9}
+@media (max-width:991px){
+#lwp-notice.in-head{display:none;top:var(--lwp-top,60px);bottom:auto;left:8px;right:8px;width:auto;max-height:calc(100vh - var(--lwp-top,60px) - var(--lwp-foot,8px));max-height:calc(100dvh - var(--lwp-top,60px) - var(--lwp-foot,8px));overflow:hidden}
+#lwp-notice.in-head.is-shown{display:flex;flex-direction:column}
+#lwp-notice.in-head>*{flex:none}
+#lwp-notice.in-head .lwp-body{display:block!important;flex:0 1 auto;min-height:0;max-height:none!important}
+#lwp-notice.in-head .lwp-head{flex-wrap:wrap;position:relative;padding-right:52px}
+#lwp-notice.in-head .lwp-head-chips{flex-wrap:wrap}
+#lwp-notice.in-head .lwp-caret{display:none}
+#lwp-notice.in-head [data-lwp-nclose]{position:absolute;right:8px;top:6px;min-width:36px;min-height:34px;font-size:15px}
+}
 `;
 
     function injectStyles() {
@@ -2861,7 +2880,31 @@ a.btn.lwp-cell.is-best::before{font-weight:700}
         filter: { text: '', type: '', onlyOpen: true, showUnplanned: false, onlyProblems: false },
     };
 
+    // Handy (v0.71.0, Variante B): 📋 und Zahl der Startmeldung in der Kopfzeile zwischen Coins und ☰ – unten bleibt die Leiste des
+    // Spiels (#navbar-mobile-footer) frei. Im Spiel geprüft 26.12.2026: Kopfzeile = Elternelement von button#main-navbar-toggle,
+    // sichtbar unter 992 px Breite (hidden-md). Rückgabe false, wenn es sie nicht gibt.
+    function addMobileEntry() {
+        const toggle = document.getElementById('main-navbar-toggle');
+        if (!toggle || !toggle.closest('.hidden-md')) return false;
+        if (document.getElementById('lwp-mob')) return true;
+        injectStyles();
+        const box = document.createElement('div');
+        box.id = 'lwp-mob';
+        box.innerHTML = '<button type="button" data-lwp-mob="plan" aria-label="Wachenplaner öffnen">📋</button><button type="button" data-lwp-mob="notice" aria-label="Meldung zeigen" aria-expanded="false" hidden></button>';
+        box.addEventListener('click', (e) => {
+            const b = e.target.closest('[data-lwp-mob]');
+            if (!b) return;
+            e.preventDefault();
+            e.stopPropagation(); // Menü des Spiels nicht mit auf-/zuklappen
+            if (b.dataset.lwpMob === 'plan') { showMobileNotice(false); openOverview(); } else showMobileNotice();
+        });
+        toggle.before(box);
+        return true;
+    }
+    const mobileHead = () => { const b = document.getElementById('lwp-mob'); return b && b.offsetParent ? b : null; };
+
     function addMenuEntry() {
+        const mobile = addMobileEntry();
         const a = document.createElement('a');
         a.href = '#';
         a.textContent = '📋 Wachenplaner';
@@ -2877,7 +2920,7 @@ a.btn.lwp-cell.is-best::before{font-weight:700}
             const f = a.cloneNode(true);
             f.id = 'lwp-menu-float';
             f.className = 'btn btn-danger btn-sm';
-            f.style.cssText = 'position:fixed;bottom:15px;left:15px;z-index:9999;box-shadow:0 2px 6px rgba(0,0,0,.4)';
+            f.style.cssText = `position:fixed;bottom:${document.getElementById('navbar-mobile-footer') ? 70 : 15}px;left:15px;z-index:9999;box-shadow:0 2px 6px rgba(0,0,0,.4)`;
             f.addEventListener('click', (e) => { e.preventDefault(); openOverview(); });
             document.body.appendChild(f);
         };
@@ -2889,6 +2932,7 @@ a.btn.lwp-cell.is-best::before{font-weight:700}
             const r = a.getBoundingClientRect();
             const bar = (nav.closest('nav, .navbar') || nav).getBoundingClientRect();
             const hidden = !r.width || !r.height || r.bottom > bar.bottom + 2 || r.right > window.innerWidth;
+            if (mobile && window.innerWidth < 992) return; // 📋 steht schon in der Kopfzeile
             if (hidden || window.innerWidth < 992) floating();
         }, 1500);
     }
@@ -5190,6 +5234,31 @@ a.btn.lwp-cell.is-best::before{font-weight:700}
                     <span class="lwp-foot-right lwp-sub" data-lwp-nstatus></span>
                 </div>
             </div>`;
+        mobileBadge();
+    }
+
+    // Handy: Zahl in der Kopfzeile, die Meldung selbst klappt erst auf Tippen darunter auf
+    function mobileBadge() {
+        const b = document.querySelector('#lwp-mob [data-lwp-mob="notice"]');
+        if (!b) return;
+        const on = !!(notice.el && notice.el.isConnected);
+        const n = notice.items.length;
+        const [sym, num, name] = n ? ['', n, 'nicht einsatzbereit'] : notice.fresh.length ? ['🆕', notice.fresh.length, 'neue Wachen'] : ['⏳', notice.soon.length, 'bald fertig'];
+        b.hidden = !on || !num;
+        b.textContent = `${sym}${num}`;
+        b.setAttribute('aria-label', `${num} ${name} – Meldung zeigen`);
+        if (notice.el) notice.el.classList.add('in-head');
+    }
+    function showMobileNotice(on) {
+        const b = document.querySelector('#lwp-mob [data-lwp-mob="notice"]');
+        if (!b || !notice.el) return;
+        const show = notice.el.classList.toggle('is-shown', on === undefined ? !notice.el.classList.contains('is-shown') : on);
+        b.setAttribute('aria-expanded', String(show));
+        // direkt unter die Kopfzeile, bis über die Leiste des Spiels
+        const top = Math.max(8, Math.round(document.getElementById('lwp-mob').getBoundingClientRect().bottom) + 8);
+        const foot = document.getElementById('navbar-mobile-footer');
+        notice.el.style.setProperty('--lwp-top', `${top}px`);
+        notice.el.style.setProperty('--lwp-foot', `${(foot ? foot.offsetHeight : 0) + 8}px`);
     }
 
     async function initStartNotice() {
@@ -5203,15 +5272,16 @@ a.btn.lwp-cell.is-best::before{font-weight:700}
         notice.el = document.createElement('div');
         notice.el.className = 'lwp-card';
         notice.el.id = 'lwp-notice';
-        notice.el.style.cssText = 'position:fixed;right:16px;bottom:16px;width:min(440px,calc(100vw - 32px));z-index:9990;margin:0';
         applyTheme(notice.el);
         document.body.appendChild(notice.el);
         renderNotice();
 
         notice.el.addEventListener('click', async (ev) => {
             const t = ev.target;
+            // Handy: ✕ und Kopfzeile klappen nur zu, die Zahl oben bleibt
+            if (mobileHead() && t.closest('[data-lwp-nclose], [data-lwp-ntoggle]')) { showMobileNotice(false); return; }
             if (t.closest('[data-lwp-nclose]')) { notice.el.remove(); return; }
-            if (t.closest('[data-lwp-nhide]')) { GM_setValue(NOTICE_HIDE_KEY, today()); notice.el.remove(); return; }
+            if (t.closest('[data-lwp-nhide]')) { GM_setValue(NOTICE_HIDE_KEY, today()); notice.el.remove(); mobileBadge(); return; }
             // Neue Wache: Vorlage zuweisen oder auf später verschieben
             const fa = t.closest('[data-lwp-fassign]');
             if (fa) {
@@ -5238,6 +5308,7 @@ a.btn.lwp-cell.is-best::before{font-weight:700}
             const link = t.closest('[data-lwp-nopen]');
             if (link) {
                 ev.preventDefault();
+                if (mobileHead()) showMobileNotice(false); // Handy: sonst läge die Meldung über dem geöffneten Fenster
                 const url = `/buildings/${link.dataset.lwpNopen}`;
                 if (typeof unsafeWindow.lightboxOpen === 'function') unsafeWindow.lightboxOpen(url);
                 else location.href = url;
@@ -6446,9 +6517,9 @@ a.btn.lwp-cell.is-best::before{font-weight:700}
         wasserwerfer: { label: 'WaWe 10', org: 'pol', classes: ['wasserwerfer'] },
         sek: { label: 'SEK-Fahrzeug', org: 'pol', classes: ['sek_zf', 'sek_mtf'] },
         mek: { label: 'MEK-Fahrzeug', org: 'pol', classes: ['mek_zf', 'mek_mtf'] },
-        // PHeli mit Winde (156) trägt im Spiel nur die Klasse „lift“, nicht „polizeihubschrauber“ (im Spiel geprüft).
-        // AAO-Feld „Beliebiger Polizeihubschrauber“ = [61, 156]: gilt trotzdem als Polizeihubschrauber (sets), nie als Winde
-        police_helicopters: { label: 'Polizeihubschrauber', org: 'pol', classes: ['polizeihubschrauber'], types: [61], sets: ['61,156'] },
+        // PHeli mit Winde (156) trägt nur die Klasse „lift“, das Spiel zählt ihn aber als Polizeihubschrauber (geprüft 26.12.2026,
+        // Straßenblockade: 156 vor Ort, kein PHeli als fehlend gemeldet). AAO-Feld [61, 156] = PHeli, nie Winde (61 hat keine)
+        police_helicopters: { label: 'Polizeihubschrauber', org: 'pol', classes: ['polizeihubschrauber'], types: [61, 156] },
         // Einsatz fordert PFERDE, nicht Fahrzeuge: Pferdetransporter klein 2, groß 4, Anh Pferdetransport 2 (Katalog „Transportiert n Pferde“)
         // AAO-Feld police_horse_count („Beliebiger Pferdetransporter“) zählt laut Spiel direkt Pferde
         police_horse: { label: 'Pferde', org: 'pol', classes: ['police_horse_count'], types: [134, 135, 136], per: { 134: 2, 135: 4, 136: 2 } },
@@ -6535,7 +6606,7 @@ a.btn.lwp-cell.is-best::before{font-weight:700}
                 // „[61, 156]“ = einer von beiden, welcher entscheidet das Spiel → zählt nur, wenn JEDER der Typen passt
                 // (v0.54: der Knopf PHeli galt sonst als „Hubschrauber mit Winde“, weil 156 eine hat)
                 const fits = (t) => (def.types || []).includes(t) || (typeClasses[t] || []).some((c) => (def.classes || []).includes(c));
-                if (ids.length && (ids.every(fits) || (def.sets || []).includes(ids.slice().sort((x, y) => x - y).join()))) add(r, n * (def.per ? Math.min(...ids.map((t) => def.per[t] || 1)) : 1));
+                if (ids.length && ids.every(fits)) add(r, n * (def.per ? Math.min(...ids.map((t) => def.per[t] || 1)) : 1));
             }
         }
         return out;
@@ -7795,11 +7866,16 @@ a.btn.lwp-cell.is-best::before{font-weight:700}
         return out;
     }
     // Freie Fahrzeuge der Alarmliste: { types: {typ: n}, classes: {klasse: n}, n } – Klassen = Attribute der Checkbox (im Spiel geprüft)
+    // Freie Fahrzeuge der Liste, jedes nur einmal: Öffnest du einen Reiter der Fahrzeugliste, steht dasselbe Fahrzeug dort noch einmal
+    function freeBoxes(doc) {
+        const seen = new Set();
+        return [...doc.querySelectorAll('input.vehicle_checkbox[vehicle_type_id]')].filter((cb) => !cb.value || (!seen.has(cb.value) && seen.add(cb.value)));
+    }
     function listAvailability(doc) {
         const types = {};
         const classes = {};
         let n = 0;
-        for (const cb of doc.querySelectorAll('input.vehicle_checkbox[vehicle_type_id]')) {
+        for (const cb of freeBoxes(doc)) {
             const t = cb.getAttribute('vehicle_type_id');
             types[t] = (types[t] || 0) + 1;
             for (const { name } of cb.attributes) if (!AAO_CB_BASE.has(name) && !name.startsWith('data-')) classes[name] = (classes[name] || 0) + 1;
@@ -7912,8 +7988,8 @@ a.btn.lwp-cell.is-best::before{font-weight:700}
                 const pGame = persMissing();
                 let hlf = null;
                 if (featOn('hlf') && (m.pe || pGame !== null)) {
-                    const boxes = document.querySelectorAll('input.vehicle_checkbox[vehicle_type_id]');
-                    const free = boxes.length ? [...boxes].filter((b) => b.hasAttribute('hlf_only')).length : null;
+                    const boxes = freeBoxes(document);
+                    const free = boxes.length ? boxes.filter((b) => b.hasAttribute('hlf_only')).length : null;
                     const orgs = ['fw', ...Object.entries((m.pe && m.pe.inc) || {}).filter(([, to]) => to.includes('fw')).map(([f]) => f)];
                     hlf = hlfPlan({ pe: m.pe, game: pGame, crew, driving: crewOnScene(document, tcP, ['driving']), planned: picksCrewOf(plannedPicks, orgs, tcP, seatsOf), aaos, free,
                         usedHlf: plannedPicks.reduce((s, a) => s + (Number((a.vehicle_classes || {}).hlf_only) || 0), 0) });
@@ -7925,7 +8001,7 @@ a.btn.lwp-cell.is-best::before{font-weight:700}
                 const ems = ca && ca[3] && m.p ? emsCrew(m.p, cur.n, arrived, crew.ems) : 0;
                 const crewCare = Math.max(crew.all, game ? game.crew : 0) + planned + ems + (hlf ? hlf.hlf * HLF_CREW : 0);
                 if (m.ca) {
-                    const boxes = document.querySelectorAll('input.vehicle_checkbox[vehicle_type_id]');
+                    const boxes = freeBoxes(document);
                     const free = boxes.length ? {} : null;
                     for (const cb of boxes) { const t = cb.getAttribute('vehicle_type_id'); if (CARE_TYPES[t]) free[t] = (free[t] || 0) + 1; }
                     plan = carePlan(ca, crewCare, missionVehicleTypes(document), aaos, free, seatsOf);
@@ -7948,16 +8024,14 @@ a.btn.lwp-cell.is-best::before{font-weight:700}
                     need = emsNeed(m.p, cur, !!document.querySelector('#mission_vehicle_at_mission a[vehicle_type_id]'), coming);
                     const free = {};
                     const times = {};
-                    const timed = new Set();
-                    for (const cb of document.querySelectorAll('input.vehicle_checkbox[vehicle_type_id]')) {
+                    for (const cb of freeBoxes(document)) {
                         listed++;
                         const t = cb.getAttribute('vehicle_type_id');
                         if (!EMS_GIVES[t]) continue;
                         free[t] = (free[t] || 0) + 1;
                         // Zelle #vehicle_sort_<id>, sortvalue = Sekunden; noch nicht berechnet = sehr große Zahl (wie in 54-anfahrt.js)
                         const cell = document.getElementById(`vehicle_sort_${cb.value}`);
-                        const sec = cell && !timed.has(cb.value) ? parseFloat(cell.getAttribute('sortvalue')) : NaN;
-                        timed.add(cb.value);
+                        const sec = cell ? parseFloat(cell.getAttribute('sortvalue')) : NaN;
                         if (sec >= 0 && sec < 1e6) (times[t] = times[t] || []).push(sec);
                     }
                     free[31] = (free[31] || 0) + (free[157] || 0); // RTH mit Winde fliegt auch als RTH
@@ -7978,7 +8052,9 @@ a.btn.lwp-cell.is-best::before{font-weight:700}
             // Nur neu rechnen, wenn sich im Fenster etwas geändert hat (v0.58), zur Sicherheit spätestens alle 20 s
             let dirty = false;
             let idle = 0;
-            const mo = new MutationObserver(() => { dirty = true; });
+            // Countdown der anfahrenden Fahrzeuge zählt nicht (sonst jede Sekunde „geändert“), Zeilen dazu/weg schon
+            const inDriving = (m) => !!(m.target.nodeType === 1 ? m.target : m.target.parentElement || document.body).closest('#mission_vehicle_driving');
+            const mo = new MutationObserver((muts) => { if (!dirty) dirty = muts.some((m) => !(onlyTextChanged([m]) && inDriving(m))); });
             mo.observe(document.body, { childList: true, characterData: true, subtree: true });
             const timer = setInterval(() => {
                 if (!pbox.isConnected) { clearInterval(timer); mo.disconnect(); return; }
@@ -8079,7 +8155,7 @@ a.btn.lwp-cell.is-best::before{font-weight:700}
             timer = setTimeout(() => {
                 timer = null;
                 if (!box.isConnected) return;
-                const n = document.querySelectorAll('input.vehicle_checkbox[vehicle_type_id]').length;
+                const n = freeBoxes(document).length;
                 if (n !== listed) listed = render();
             }, 500);
         }).observe(document.body, { childList: true, subtree: true });
@@ -10007,10 +10083,13 @@ a.btn.lwp-cell.is-best::before{font-weight:700}
         applySig();
         sig.addEventListener('click', () => { swSignalToggle(); applySig(); });
 
-        function refresh() {
+        // only: nur diese Einträge (v0.71.2: vorher bei jedem Countdown-Schritt alle Einsätze neu gerechnet)
+        function refresh(only = null) {
             const now = Date.now();
-            applyHead();
-            for (const e of root.querySelectorAll('.missionSideBarEntry[mission_id]')) {
+            if (!only) applyHead();
+            const entries = only || root.querySelectorAll('.missionSideBarEntry[mission_id]');
+            for (const e of entries) {
+                if (only && !e.isConnected) continue;
                 const id = e.getAttribute('mission_id');
                 const cr = missionCredits(missions, e.getAttribute('mission_type_id'), e.getAttribute('data-additive-overlays') || '');
                 // Restzeit: Breite des Balkens mitschreiben (höchstens 10 Min. zurück)
@@ -10056,16 +10135,39 @@ a.btn.lwp-cell.is-best::before{font-weight:700}
                 const show = !inAlly || callAllianceVisible(cfg.ally, { mine: !!p && !p.classList.contains('hidden'), credits: cr || 0 });
                 e.classList.toggle('lwp-cl-hide', !show);
             }
-            for (const id of bars.keys()) if (!root.querySelector(`.missionSideBarEntry[mission_id="${id}"]`)) bars.delete(id);
+            if (!only) { const ids = new Set([...entries].map((e) => e.getAttribute('mission_id'))); for (const id of bars.keys()) if (!ids.has(id)) bars.delete(id); }
+            mo.takeRecords(); // eigene Änderungen zählen nicht
         }
-        refresh();
-        setInterval(() => { if (!document.hidden) refresh(); }, 10000);
         let t = null;
-        new MutationObserver((muts) => {
+        const dirty = new Set();
+        let all = false; // Einsatz dazu/weg oder Leiste des Spiels geändert → alles neu
+        const mo = new MutationObserver((muts) => {
             // eigene Änderungen und fremde Klassenwechsel (außer Einsatzfarbe) überspringen
             if (muts.every((m) => m.target.classList && (m.type === 'attributes' ? !m.target.classList.contains('panel') : /(^| )lwp-cl/.test(m.target.className)))) return;
-            if (!t) t = setTimeout(() => { t = null; if (!document.hidden) refresh(); }, 1000);
-        }).observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+            for (const m of muts) {
+                const e = m.target.closest('.missionSideBarEntry[mission_id]');
+                if (!e) { all = true; continue; }
+                if (dirty.has(e)) continue;
+                // Countdown-Schritt: nur wichtig, wenn der Einsatz deshalb hervorgehoben ist oder es jetzt wird
+                const cd = m.type === 'childList' && m.target.closest('.mission_overview_countdown');
+                if (cd && !e.classList.contains('lwp-cd-hot')) {
+                    const miss = e.querySelector(`#mission_missing_${e.getAttribute('mission_id')}`);
+                    if (!cdHot(cdSeconds(cd.textContent, cd.getAttribute('timeleft')), miss ? miss.textContent : '')) continue;
+                }
+                dirty.add(e);
+            }
+            if (t || (!all && !dirty.size)) return;
+            t = setTimeout(() => {
+                t = null;
+                const only = all ? null : [...dirty];
+                all = false;
+                dirty.clear();
+                if (!document.hidden) refresh(only);
+            }, 1000);
+        });
+        refresh();
+        setInterval(() => { if (!document.hidden) refresh(); }, 10000);
+        mo.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
         // Tab im Hintergrund: nichts zeichnen, beim Zurückkehren sofort
         document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
     }
@@ -11455,7 +11557,7 @@ a.btn.lwp-cell.is-best::before{font-weight:700}
         let before = expRead();
         const draw = () => {
             const cur = expRead();
-            const q = expPrune(cur, known());
+            const q = cur.length ? expPrune(cur, known()) : cur;
             if (q.length !== cur.length) expWrite(q);
             // im Einsatzfenster erledigt → Funkzeile wie bei „Verstanden“ ausblenden (nur Ausbreitungen, keine Sprechwünsche)
             for (const o of before) if (!q.some((x) => x.m === o.m)) for (const li of rows()) if (missionOf(li) === o.m) li.remove();
@@ -12318,6 +12420,8 @@ a.btn.lwp-cell.is-best::before{font-weight:700}
             .map((a) => ({ id: missionVehicleId(a), type: a.getAttribute('vehicle_type_id'), here }));
         return [...read('driving', false), ...read('at_mission', true)];
     }
+    // Nur Text geändert (Countdown der Anfahrt), keine Zeile dazu oder weg?
+    const onlyTextChanged = (muts) => muts.every((m) => m.type === 'characterData' || ![...m.addedNodes, ...m.removedNodes].some((n) => n.nodeType === 1));
     async function initVehicleGroups() {
         const catalog = await loadCatalog().catch(() => null);
         if (!catalog) return;
@@ -12344,7 +12448,7 @@ a.btn.lwp-cell.is-best::before{font-weight:700}
         const t0 = document.querySelector('#mission_vehicle_driving, #mission_vehicle_at_mission');
         const root = document.getElementById('col_left') || (t0 && t0.parentElement);
         let timer = null;
-        if (root) new MutationObserver(() => { if (!timer) timer = setTimeout(() => { timer = null; draw(); }, 500); }).observe(root, { childList: true, subtree: true });
+        if (root) new MutationObserver((muts) => { if (!timer && !onlyTextChanged(muts)) timer = setTimeout(() => { timer = null; draw(); }, 500); }).observe(root, { childList: true, subtree: true });
     }
     // ---------------------------------------------------------------
     // 🛒 Einkaufsliste (v0.67.0) unter Wachen → Nächste Schritte: was welche Wache noch braucht, mit Preis –
@@ -12544,20 +12648,32 @@ a.btn.lwp-cell.is-best::before{font-weight:700}
         if (!name || c.free === null) return '';
         return [name, c.free > 0 ? `${c.free} frei` : '🛑 voll', c.dist === null ? '' : `${c.dist.toLocaleString('de-DE')} km`, c.share === null ? '' : `🤝 ${c.share.toLocaleString('de-DE')} %`].filter(Boolean).join(' · ');
     }
-    const cellOf = (a) => ({ id: a.getAttribute('data-prison-id') || (a.getAttribute('href').match(/gefangener\/(\d+)/) || [])[1], ...cellInfo(a.textContent) });
-    function cellPaint(a, c, best) {
-        const label = cellLabel(a.textContent, c);
+    // Bei jedem Fahrzeug stehen dieselben Zellen mit demselben Text → je Text nur einmal zerlegen (25 Fahrzeuge × 40 Zellen, v0.71.2)
+    const CELL_TEXT = new Map();
+    function cellRead(text) {
+        let x = CELL_TEXT.get(text);
+        if (!x) {
+            if (CELL_TEXT.size > 500) CELL_TEXT.clear();
+            const info = cellInfo(text);
+            CELL_TEXT.set(text, x = { info, label: cellLabel(text, info) });
+        }
+        return x;
+    }
+    const cellOf = (a) => ({ id: a.getAttribute('data-prison-id') || (a.getAttribute('href').match(/gefangener\/(\d+)/) || [])[1], ...cellRead(a.textContent).info });
+    function cellPaint(a, best) {
+        const { label } = cellRead(a.textContent);
         if (!label) return;
         a.classList.add('lwp-cell');
         a.classList.toggle('is-best', best);
-        a.dataset.lwp = (best ? '⭐ ' : '') + label;
+        const txt = (best ? '⭐ ' : '') + label;
+        if (a.dataset.lwp !== txt) a.dataset.lwp = txt;
     }
     // Fahrzeugseite (dorthin springt die Kette): Kurztext + ⭐ an der besten Zelle
     function initCellStar(links) {
         injectStyles();
         const cells = links.map(cellOf);
         const best = (cellRank(cells)[0] || {}).id;
-        links.forEach((a, i) => cellPaint(a, cells[i], cells[i].id === best));
+        links.forEach((a, i) => cellPaint(a, cells[i].id === best));
     }
 
     function initMissionCells() {
@@ -12595,7 +12711,7 @@ a.btn.lwp-cell.is-best::before{font-weight:700}
                 const mode = !toggled.has(v.id) ? base : base === 'all' ? 'shut' : 'all';
                 v.td.classList.add('lwp-cells');
                 v.td.dataset.lwpMode = mode;
-                v.links.forEach((a, i) => { cellPaint(a, v.cells[i], v.cells[i].id === p.best); a.classList.toggle('is-top', p.top.includes(v.cells[i].id)); });
+                v.links.forEach((a, i) => { cellPaint(a, v.cells[i].id === p.best); a.classList.toggle('is-top', p.top.includes(v.cells[i].id)); });
                 let btn = v.td.querySelector('.lwp-cellmore');
                 if (!btn) {
                     btn = document.createElement('button');
@@ -12621,8 +12737,15 @@ a.btn.lwp-cell.is-best::before{font-weight:700}
             if (sum.dataset.h !== html) { sum.innerHTML = html; sum.dataset.h = html; }
         };
         draw();
+        // Nur neu zeichnen, wenn sich Zellen, Status oder die Zahl der Gefangenen ändern – nicht bei jedem Countdown im Fenster
+        const SEL = 'td.vehicle_prisoner_select, #h2_prisoners, .building_list_fms';
+        const hit = (n) => n.nodeType === 1 && (n.matches(SEL) || !!n.querySelector(SEL));
         let timer = null;
-        new MutationObserver(() => { if (!timer) timer = setTimeout(() => { timer = null; draw(); }, 150); }).observe(root, { childList: true, subtree: true });
+        const mo = new MutationObserver((muts) => {
+            if (timer || !muts.some((m) => m.target.closest(SEL) || [...m.addedNodes].some(hit) || [...m.removedNodes].some(hit))) return;
+            timer = setTimeout(() => { timer = null; draw(); mo.takeRecords(); }, 150); // eigene Änderungen zählen nicht
+        });
+        mo.observe(root, { childList: true, subtree: true });
     }
     // Abgleich zwischen Geräten (nur mit Schlüssel): Hauptseite im Hintergrund (und alle 10 Min. fürs Einsatz-Protokoll), Wachenseite kurz abwarten (max. 4 s),
     // damit der Plan-Editor nicht mit einem veralteten Plan startet
