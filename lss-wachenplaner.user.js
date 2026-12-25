@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.58.0
+// @version      0.59.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
@@ -2172,7 +2172,7 @@
 .lwp-modal{top:1%;bottom:1%;overflow:auto}
 .lwp-modal .lwp-scroll{flex:none;overflow:visible}
 }
-.lwp-aao-pick,.lwp-care-pick,.lwp-ems-pick{outline:3px solid #1565c0 !important;outline-offset:-3px;box-shadow:0 0 0 4px #fff inset !important;padding-left:7px !important;padding-right:7px !important}
+.lwp-aao-pick,.lwp-care-pick,.lwp-ems-pick,.lwp-pers-pick{outline:3px solid #1565c0 !important;outline-offset:-3px;box-shadow:0 0 0 4px #fff inset !important;padding-left:7px !important;padding-right:7px !important}
 .lwp-aao-hint .lwp-line{font-size:13px;border-left-width:5px;padding:6px 10px;box-shadow:0 1px 2px rgba(0,0,0,.08)}
 .lwp-aao-hint .lwp-sym{font-size:18px;line-height:1}
 .lwp-aao-chip{display:inline-block;padding:2px 8px;border-radius:4px;font-weight:700;font-size:13.5px;box-shadow:0 0 0 1px rgba(0,0,0,.25)}
@@ -2181,10 +2181,11 @@
 .lwp-zuw{display:inline-flex;flex-wrap:wrap;gap:3px;align-items:center;font-size:12px}
 .lwp-mini{display:flex;justify-content:flex-end;align-items:center;gap:6px;margin:-4px 0 6px}
 .lwp-chipline{flex-wrap:wrap;gap:6px}
-.lwp-chip[data-lvl]{color:inherit!important;display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:12px;background:rgba(127,127,127,.12);font-size:12.5px;white-space:nowrap}
+.lwp-chip[data-lvl]{color:inherit!important;display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:12px;background:rgba(127,127,127,.12);font-size:12.5px;white-space:nowrap;max-width:100%}
+@media (max-width:700px){.lwp-chip[data-lvl]{white-space:normal;flex-wrap:wrap}}
 .lwp-chip[data-lvl] .lwp-sym{font-size:15px}
 .lwp-chip.is-bad{background:rgba(200,40,40,.14)}.lwp-chip.is-warn,.lwp-chip.is-wip{background:rgba(224,161,0,.18)}.lwp-chip.is-ok{background:rgba(46,139,87,.14)}
-.lwp-aao-mark,.lwp-care-mark,.lwp-ems-mark{display:inline-block;margin-right:4px;padding:0 5px;border-radius:3px;background:#1565c0;color:#fff;font-weight:700;box-shadow:0 0 0 1px #fff}
+.lwp-aao-mark,.lwp-care-mark,.lwp-ems-mark,.lwp-pers-mark{display:inline-block;margin-right:4px;padding:0 5px;border-radius:3px;background:#1565c0;color:#fff;font-weight:700;box-shadow:0 0 0 1px #fff}
 /* Reiter Vorlagen: nach Wachentyp gruppiert, Fahrzeuge als Typ-Schilder wie im Spiel */
 .lwp-tplnew{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin:12px 0 4px;padding:9px 10px;background:var(--lwp-soft);border-radius:6px}
 .lwp-tplnew-form{display:flex;flex-wrap:wrap;gap:6px;align-items:center;flex:1 1 420px}
@@ -6940,10 +6941,10 @@ details.lwp-da-sec summary{cursor:pointer}
     // Besatzung der alarmierten Fahrzeuge (unterwegs + vor Ort) je Organisation. Im Spiel geprüft: Spalte 4 der
     // Fahrzeugtabelle (#mission_vehicle_at_mission / #mission_vehicle_driving) ist die Besatzung, z. B. „2“ beim RTW.
     const EMS_TYPES = new Set(['28', '29', '31', '38', '58', '73', '74', '97', '157']); // RTW, NEF, RTH, KTW, KTW-B, GRTW, NAW, ITW, RTH Winde
-    function crewOnScene(doc, typeClasses) {
+    function crewOnScene(doc, typeClasses, tables = ['driving', 'at_mission']) {
         const out = { all: 0 };
         const seen = new Set();
-        for (const tr of doc.querySelectorAll('#mission_vehicle_driving tbody tr, #mission_vehicle_at_mission tbody tr')) {
+        for (const tr of doc.querySelectorAll(tables.map((t) => `#mission_vehicle_${t} tbody tr`).join(', '))) {
             const a = tr.querySelector('a[vehicle_type_id]');
             if (!a) continue;
             const id = a.getAttribute('vehicle_id') || a.getAttribute('href');
@@ -6977,6 +6978,58 @@ details.lwp-da-sec summary{cursor:pointer}
         }
         if (!parts.length) return '';
         return infoChip(worst, `👥 ${parts.join(' · ')} Leute alarmiert`, worst === 'warn' ? 'Im Bereich – die genaue Zahl kennt nur das Spiel (meldet sonst „fehlt … Leute“)' : 'Zu wenig Leute alarmiert');
+    }
+    // --- Fehlende Feuerwehrleute mit HLF auffüllen (v0.59, Wunsch 25.12.2026: „einfach nur HLFs, da die 9 Leute bringen“) ---
+    // Das Spiel meldet die genaue Zahl erst, wenn jemand vor Ort ist: #missing_text [data-requirement-type=personnel]
+    // „Fehlendes Personal: 64 Feuerwehrleute“ (geprüft: 34 da + 64 = 98, Vorgabe 40–120). null = keine Meldung.
+    const HLF_CREW = 9;
+    function fwMissingFromGame(text) {
+        const m = String(text || '').replace(/\s+/g, ' ').match(/([\d.]+)\s*Feuerwehr(?:leute|mann|frau|kräfte|kraft)/i);
+        return m ? Number(m[1].replace(/\./g, '')) || null : null;
+    }
+    // Feuerwehrleute, die der Fahrzeug-Vorschlag schon mitbringt (nur Feuerwehr bzw. angerechnete Organisationen)
+    function picksCrewOf(picks, orgs, typeClasses, vehicles) {
+        let sum = 0;
+        for (const a of picks) {
+            const vc = Object.fromEntries(Object.entries(a.vehicle_classes || {}).filter(([c]) => orgs.includes(AAO_CLASS_ORG[c])));
+            const vt = Object.fromEntries(Object.entries(a.vehicle_types || {}).filter(([k]) => aaoTypeKeyIds(k).some((t) => orgs.includes(AAO_TYPE_ORG[t]))));
+            sum += aaoCrew([{ vehicle_classes: vc, vehicle_types: vt }], typeClasses, vehicles);
+        }
+        return sum;
+    }
+    // Knopf, der nur HLF schickt → Anzahl, sonst 0
+    function hlfButton(a) {
+        if (Object.values(a.vehicle_types || {}).some((n) => Number(n))) return 0;
+        const cls = Object.entries(a.vehicle_classes || {}).filter(([c, n]) => c !== 'equipment_mode' && Number(n));
+        return cls.length === 1 && cls[0][0] === 'hlf_only' ? Number(cls[0][1]) : 0;
+    }
+    // → { need: Leute, exact, hlf: Anzahl, picks, free, short } oder null (genug bzw. keine Vorgabe)
+    // Mit Meldung des Spiels: genaue Zahl, minus Leute auf der Anfahrt. Ohne Meldung: nur das sichere Minimum der Vorgabe.
+    function hlfPlan({ pe, game, crew, driving, planned, aaos, free, usedHlf = 0 }) {
+        const orgs = ['fw', ...Object.entries((pe && pe.inc) || {}).filter(([, to]) => to.includes('fw')).map(([f]) => f)];
+        const sum = (c) => orgs.reduce((s, o) => s + ((c || {})[o] || 0), 0);
+        const exact = game !== null && game !== undefined;
+        if (!exact && !(pe && pe.fw)) return null;
+        const need = (exact ? game - sum(driving) : persRange(pe.fw)[0] - sum(crew)) - planned;
+        if (need <= 0) return null;
+        const hlf = Math.ceil(need / HLF_CREW);
+        const left = free === null ? Infinity : Math.max(0, free - usedHlf);
+        const buttons = aaos.map((a) => ({ a, n: hlfButton(a) })).filter((x) => x.n).sort((x, y) => y.n - x.n);
+        const picks = [];
+        let open = Math.min(hlf, left);
+        while (open > 0 && buttons.length && picks.length < AAO_MAX_PRESS) {
+            const b = buttons.find((x) => x.n <= open) || buttons[buttons.length - 1]; // Rest: kleinster Knopf
+            picks.push(b.a);
+            open -= b.n;
+        }
+        return { need, exact, hlf, picks, free: left, short: left < hlf };
+    }
+    function hlfLine(p) {
+        const n = `${p.hlf} HLF`;
+        return infoChip('warn', `👥 ${p.exact ? 'noch' : 'mindestens noch'} <b>${p.need}</b> Feuerwehrleute = <b>${n}</b>${p.picks.length ? ` → ${aaoPickChips(p.picks)}` : ''}`
+            + (p.short ? ` · nur ${p.free} HLF frei in der Liste – mehr Fahrzeuge laden` : '')
+            + (!p.picks.length && p.free ? ' · kein Knopf nur mit HLF' : ''),
+            `${HLF_CREW} Leute je HLF. ${p.exact ? 'Zahl vom Spiel gemeldet, Anfahrende abgezogen' : 'Sicheres Minimum – die genaue Zahl meldet das Spiel, sobald jemand vor Ort ist'}`);
     }
     // --- Betroffene (Hilfeseiten /einsaetze/35?b, 352?cd, 505?c, 520?c geprüft) ----------------------------------------
     // [min, max, Betreuungspersonal 1/10 Betroffene?, Verpflegungspersonal 1/25 Einsatzkräfte?]; Ausstattung immer 1/250 (Betroffene + Einsatzkräfte)
@@ -7500,8 +7553,9 @@ details.lwp-da-sec summary{cursor:pointer}
         let plannedPicks = [];
         let planned = 0; // Einsatzkräfte aus dem AAO-Vorschlag, die noch nicht alarmiert sind (für die Betreuung)
         // Besatzung aus dem gespeicherten bzw. eingebauten Katalog: nie auf den Online-Katalog warten (Server weg = 20 s ohne Einsatzhilfe)
-        const seatsOf = m.ca ? { ...CATALOG_BUILTIN.vehicles, ...((GM_getValue(CATALOG_KEY, null) || {}).vehicles || {}) } : {};
-        if (m.p || m.pe || m.ca || m.cr || m.gp || m.fu) {
+        const persMissing = () => { const e = document.querySelector('#missing_text'); return e ? fwMissingFromGame(((e.querySelector('[data-requirement-type="personnel"]') || e).textContent || '')) : null; };
+        const seatsOf = m.ca || m.pe || persMissing() !== null ? { ...CATALOG_BUILTIN.vehicles, ...((GM_getValue(CATALOG_KEY, null) || {}).vehicles || {}) } : {};
+        if (m.p || m.pe || m.ca || m.cr || m.gp || m.fu || persMissing() !== null) {
             injectStyles();
             const pbox = document.createElement('div');
             pbox.className = 'lwp-aao-hint lwp-patients';
@@ -7512,12 +7566,22 @@ details.lwp-da-sec summary{cursor:pointer}
                 const cur = m.p ? patientsNow(document) : null;
                 const crew = m.pe || m.ca ? crewOnScene(document, tcP) : { all: 0 };
                 let plan = null;
+                // Feuerwehrleute mit HLF auffüllen
+                const pGame = persMissing();
+                let hlf = null;
+                if (m.pe || pGame !== null) {
+                    const boxes = document.querySelectorAll('input.vehicle_checkbox[vehicle_type_id]');
+                    const free = boxes.length ? [...boxes].filter((b) => b.hasAttribute('hlf_only')).length : null;
+                    const orgs = ['fw', ...Object.entries((m.pe && m.pe.inc) || {}).filter(([, to]) => to.includes('fw')).map(([f]) => f)];
+                    hlf = hlfPlan({ pe: m.pe, game: pGame, crew, driving: crewOnScene(document, tcP, ['driving']), planned: picksCrewOf(plannedPicks, orgs, tcP, seatsOf), aaos, free,
+                        usedHlf: plannedPicks.reduce((s, a) => s + (Number((a.vehicle_classes || {}).hlf_only) || 0), 0) });
+                }
                 // genaue Betroffene und Kräfte vor Ort (auch von Mitspielern) aus der Infobox des Spiels, sonst aus den Einsatzdaten
                 const game = m.ca ? careBox(document) : null;
                 const ca = game ? [game.people, game.people, 1, m.ca[3] || game.crew ? 1 : 0] : m.ca;
                 const arrived = !!document.querySelector('#mission_vehicle_at_mission a[vehicle_type_id]');
                 const ems = ca && ca[3] && m.p ? emsCrew(m.p, cur.n, arrived, crew.ems) : 0;
-                const crewCare = Math.max(crew.all, game ? game.crew : 0) + planned + ems;
+                const crewCare = Math.max(crew.all, game ? game.crew : 0) + planned + ems + (hlf ? hlf.hlf * HLF_CREW : 0);
                 if (m.ca) {
                     const boxes = document.querySelectorAll('input.vehicle_checkbox[vehicle_type_id]');
                     const free = boxes.length ? {} : null;
@@ -7545,12 +7609,13 @@ details.lwp-da-sec summary{cursor:pointer}
                     free[31] = (free[31] || 0) + (free[157] || 0); // RTH mit Winde fliegt auch als RTH
                     rd = emsPicks(need.rest, need.open, aaos, listed ? free : null);
                 }
-                const key = JSON.stringify([need, rd && [rd.missing, rd.picks.map((a) => a.id)], cur, crew, ca, crewCare, ems, plan && [plan.rest, plan.missing, plan.picks.map((a) => a.id)]]);
+                const key = JSON.stringify([hlf && [hlf.need, hlf.exact, hlf.free, hlf.picks.map((a) => a.id)], need, rd && [rd.missing, rd.picks.map((a) => a.id)], cur, crew, ca, crewCare, ems, plan && [plan.rest, plan.missing, plan.picks.map((a) => a.id)]]);
                 if (key === last) return;
                 last = key;
-                pbox.innerHTML = chipLine([m.p && patientLine(m.p, cur), rd && emsLine(need, rd, listed), m.pe && personnelLine(m.pe, crew), m.ca && careLine(ca, plan ? plan.crew : crewCare, plan, ems)]) + chipLine(missionInfoChips(m));
+                pbox.innerHTML = chipLine([m.p && patientLine(m.p, cur), rd && emsLine(need, rd, listed), hlf ? hlfLine(hlf) : m.pe && personnelLine(m.pe, crew), m.ca && careLine(ca, plan ? plan.crew : crewCare, plan, ems)]) + chipLine(missionInfoChips(m));
                 if (plan) markPicks(plan.picks, 'care', '🏕️');
                 if (rd) markPicks(rd.picks, 'ems', '🚑');
+                markPicks(hlf ? hlf.picks : [], 'pers', '👥');
                 pbox.style.display = pbox.innerHTML ? '' : 'none'; // z. B. nur Personal-Vorgabe und genug Leute → kein leerer Kasten
             };
             draw();
