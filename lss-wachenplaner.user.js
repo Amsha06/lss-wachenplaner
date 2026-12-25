@@ -1,19 +1,20 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.63.0
+// @version      0.66.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
+// @license      Eigene Lizenz, siehe LICENSE.md
 // @match        https://www.leitstellenspiel.de/
 // @match        https://www.leitstellenspiel.de/buildings/*
 // @match        https://www.leitstellenspiel.de/vehicles/*
 // @match        https://www.leitstellenspiel.de/missions/*
 // @match        https://www.leitstellenspiel.de/verband/mitglieder/*
 // @match        https://www.leitstellenspiel.de/messages/*
+// @match        https://www.leitstellenspiel.de/schoolings
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
-// @connect      api.lss-manager.de
 // @connect      api.github.com
 // @connect      gist.githubusercontent.com
 // @updateURL    https://raw.githubusercontent.com/Amsha06/lss-wachenplaner/main/lss-wachenplaner.user.js
@@ -48,7 +49,8 @@
     // Falls das Spiel nach dem Alarmieren auf /missions/<id>/alarm stehen bleibt: dort läuft nur die Ausbreitungs-Kette
     const missionAlarmMatch = location.pathname.match(/^\/missions\/(\d+)\/alarm\/?$/);
     const IS_MESSAGE = /^\/messages\/[^/]+\/?$/.test(location.pathname); // Nachricht schreiben/lesen: 📝 Textvorlagen
-    if (!missionAlarmMatch && !IS_MESSAGE && !match && !IS_MAIN && !IS_VEHICLE_FORM && !assignMatch && !BUY_HASH && !LEVEL_HASH && !missionMatch && !IS_SW_PAGE && !IS_ALLIANCE_MEMBERS) return;
+    const IS_COURSES = /^\/schoolings\/?$/.test(location.pathname); // Liste der Verbandslehrgänge
+    if (!IS_COURSES && !missionAlarmMatch && !IS_MESSAGE && !match && !IS_MAIN && !IS_VEHICLE_FORM && !assignMatch && !buyMatch && !LEVEL_HASH && !missionMatch && !IS_SW_PAGE && !IS_ALLIANCE_MEMBERS) return;
     const BUILDING_ID = match ? match[1] : null;
 
     // Link zur Kaufseite, der den gewünschten Fahrzeugtyp mitgibt (erster Typ = Vorschlag, weitere = Alternativen)
@@ -59,9 +61,7 @@
     }
 
     const STORE_KEY = 'lwp_data';
-    const CATALOG_KEY = 'lwp_catalog';
-    const CATALOG_MAX_AGE = 24 * 60 * 60 * 1000; // 24 h
-    const CATALOG_BASE = 'https://api.lss-manager.de/de_DE/';
+    const CATALOG_KEY = 'lwp_catalog'; // aus dem Spiel aufgefrischte Katalogwerte
 
     // ---------------------------------------------------------------
     // Hilfsfunktionen
@@ -80,6 +80,20 @@
     const CREWMAX_KEY = 'lwp_crewmax';
     const CREWMAX_FRESH = 7 * 864e5;
     let CREWMAX = null;
+    // Werte, die eine Rechnung je Fahrzeug braucht, nur einmal je Durchgang aus dem Speicher lesen (v0.64.0). Tampermonkey
+    // kopiert bei jedem Lesen den ganzen Wert – bei 2.000 Fahrzeugen kostete das im Spiel fast die ganze Rechenzeit.
+    // Nur für durchgehende Rechnungen ohne await; danach (auch bei Fehlern) wird wieder frisch gelesen.
+    let gmHold = null;
+    function gmHeld(key, def) {
+        if (!gmHold) return GM_getValue(key, def);
+        if (!(key in gmHold)) gmHold[key] = GM_getValue(key, def);
+        return gmHold[key];
+    }
+    function withHold(fn) {
+        if (gmHold) return fn();
+        gmHold = {};
+        try { return fn(); } finally { gmHold = null; }
+    }
     const crewMaxStore = () => CREWMAX || (CREWMAX = Object.assign({ types: {}, veh: {} }, GM_getValue(CREWMAX_KEY, {}) || {}));
     const ovOf = (v) => (v.max_personnel_override === null || v.max_personnel_override === undefined || v.max_personnel_override === '' ? null : Number(v.max_personnel_override));
     function rememberCrewMax(vehicle, max) {
@@ -123,22 +137,6 @@
     const SYM = { ok: '✅', bad: '🛑', warn: '⚠️', unk: '❔', wip: '⏳', off: '⏸️' };
     // Eine Statuszeile: Symbol, Text (HTML, schon escaped), optional Knopf rechts
     const statusLine = (level, html, action = '') => `<div class="lwp-line is-${level}"><span class="lwp-sym" aria-hidden="true">${SYM[level]}</span><span class="lwp-line-text">${html}</span>${action ? `<span class="lwp-line-act">${action}</span>` : ''}</div>`;
-
-    function gmGetJson(url) {
-        return new Promise((resolve, reject) => {
-            GM_xmlhttpRequest({
-                method: 'GET',
-                url,
-                timeout: 20000,
-                onload: (r) => {
-                    if (r.status !== 200) return reject(new Error(`${url}: HTTP ${r.status}`));
-                    try { resolve(JSON.parse(r.responseText)); } catch (e) { reject(e); }
-                },
-                onerror: () => reject(new Error(`${url}: Netzwerkfehler`)),
-                ontimeout: () => reject(new Error(`${url}: Timeout`)),
-            });
-        });
-    }
 
     async function gameJson(url) {
         // no-store: Das Spiel erlaubt dem Browser 60 s Zwischenspeichern (Cache-Control max-age=60, geprüft 19.12.2026) –
@@ -432,7 +430,9 @@
         setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     }
 
-    const fmtDate = (ts) => new Date(ts).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    // Einmal angelegt: toLocaleString baut den Formatierer jedes Mal neu (viele Zeilen → spürbar)
+    const DATE_FMT = new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const fmtDate = (ts) => { const d = new Date(ts); return Number.isNaN(d.getTime()) ? 'Invalid Date' : DATE_FMT.format(d); };
 
     function getPlan(store, buildingId = BUILDING_ID) {
         return Object.assign(emptyPlan(), store.buildings[buildingId] || {});
@@ -587,32 +587,19 @@
     }
 
     // ---------------------------------------------------------------
-    // Katalog (LSSM-API), 24 h zwischengespeichert
+    // Katalog (Wachen, Fahrzeuge, Ausbildungen) – eigener Stand, ohne fremde Server (seit v0.65.0)
+    // Eingebaut: 41-katalog-eingebaut.js. Darüber liegt, was „Katalog auffrischen“ (57-…) aus dem Spiel gelesen hat.
     // ---------------------------------------------------------------
     // Wunsch „ganzes Fahrzeug nur mit Ausbildung“: applyCrewWishes steht in 32-zuweisung.js
     async function loadCatalog() {
-        return applyCrewWishes(await loadCatalogRaw());
+        return applyCrewWishes(gameCatalog());
     }
-    // Reihenfolge: frischer Zwischenspeicher → LSSM online (über den eingebauten Katalog gelegt)
-    // → alter Zwischenspeicher → eingebauter Katalog (41-katalog-eingebaut.js). Wirft nie:
-    // Fällt api.lss-manager.de weg oder liefert Unsinn, rechnet der Wachenplaner mit dem eingebauten Stand weiter.
-    let catalogSource = null; // für die Anzeige im Reiter Sicherung: online | cache | builtin
-    async function loadCatalogRaw() {
-        const cached = GM_getValue(CATALOG_KEY, null);
-        if (catalogUsable(cached) && cached.source === 'online' && Date.now() - cached.ts < CATALOG_MAX_AGE) { catalogSource = 'online'; return cached; }
-        let online = null;
-        try {
-            const [buildings, vehicles, schoolings] = await Promise.all([
-                gmGetJson(CATALOG_BASE + 'buildings'),
-                gmGetJson(CATALOG_BASE + 'vehicles'),
-                gmGetJson(CATALOG_BASE + 'schoolings'),
-            ]);
-            online = { buildings, vehicles, schoolings };
-        } catch (e) { online = null; }
-        const catalog = pickCatalog(cached, online, CATALOG_BUILTIN, Date.now());
-        if (catalog.source === 'online') GM_setValue(CATALOG_KEY, catalog);
-        catalogSource = catalog.source;
-        return catalog;
+    // Immer eine eigene Kopie: applyCrewWishes ändert sie. Wirft nie – ist das Gelesene unbrauchbar, gilt der eingebaute Stand.
+    let catalogSource = null; // für die Anzeige im Reiter Sicherung: spiel | builtin
+    function gameCatalog() {
+        const c = pickCatalog(GM_getValue(CATALOG_KEY, null), CATALOG_BUILTIN);
+        catalogSource = c.source;
+        return c;
     }
 
     // Sieht ein Katalogteil aus wie erwartet? (Objekt/Liste mit genug Einträgen, Fahrzeuge mit Besatzung)
@@ -626,19 +613,28 @@
     }
     const catalogUsable = (c) => !!c && ['buildings', 'vehicles', 'schoolings'].every((k) => catalogPartOk(k, c[k]));
 
-    // Reine Auswahl (testbar): online gültig → eingebaut + online darüber (neue Typen von LSSM kommen dazu,
-    // alte bleiben); sonst alter Zwischenspeicher; sonst eingebaut. source: online | cache | builtin
-    function pickCatalog(cached, online, builtin, now) {
-        if (online && catalogUsable(online)) {
-            return {
-                ts: now, source: 'online',
-                buildings: { ...builtin.buildings, ...online.buildings },
-                vehicles: { ...builtin.vehicles, ...online.vehicles },
-                schoolings: { ...builtin.schoolings, ...online.schoolings },
-            };
-        }
-        if (catalogUsable(cached)) return { ...cached, source: 'cache' };
-        return { ts: now, source: 'builtin', stand: CATALOG_BUILTIN_STAND, ...builtin };
+    // Gelesenes über den eingebauten Stand legen (rein, testbar). Bekannte Typen: nur Werte, die das Spiel nennt –
+    // Ausbildung und eigene Regeln bleiben. Neue Typen kommen ganz dazu. Nichts wird entfernt.
+    function pickCatalog(read, builtin) {
+        const copy = () => JSON.parse(JSON.stringify(builtin));
+        const c = copy();
+        if (!read || read.source !== 'spiel' || !read.vehicles || !read.extensions) return { ts: 0, source: 'builtin', ...c };
+        try {
+            for (const [id, v] of Object.entries(read.vehicles)) {
+                const old = c.vehicles[id];
+                if (!old) { c.vehicles[id] = JSON.parse(JSON.stringify(v)); continue; }
+                const { staff, possibleBuildings, ...rest } = v;
+                Object.assign(old, rest);
+                old.staff = { ...old.staff, min: staff.min, max: staff.max };
+                old.possibleBuildings = [...new Set([...(old.possibleBuildings || []), ...possibleBuildings])];
+            }
+            for (const [t, list] of Object.entries(read.extensions)) {
+                if (!c.buildings[t]) continue;
+                for (const [i, e] of Object.entries(list)) c.buildings[t].extensions[i] = { ...(c.buildings[t].extensions[i] || {}), ...e };
+            }
+            if (catalogUsable(c)) return { ts: read.ts, source: 'spiel', ...c };
+        } catch (e) { /* unbrauchbar → eingebaut */ }
+        return { ts: 0, source: 'builtin', ...copy() };
     }
 
     const typeCaption = (catalog, t) => (catalog.buildings[t] || {}).caption || `Typ ${t}`;
@@ -2324,6 +2320,24 @@ details.lwp-da-sec summary{cursor:pointer}
 .lwp-card.lwp-dark .btn:not(.btn-success):not(.btn-danger):not(.btn-primary):hover{background:#383c42}
 .lwp-card.lwp-dark .form-control,.lwp-card.lwp-dark select,.lwp-card.lwp-dark input[type=text],.lwp-card.lwp-dark input[type=number]{background:#24272b;color:#e8e8e8;border-color:#4a4f57}
 .lwp-card.lwp-dark .lwp-danger{color:#ff8a8a}
+/* Aufklappen: eigener Pfeil. Das Spiel setzt summary auf display:block, damit verschwindet der Pfeil des Browsers */
+.lwp-card summary{list-style:none;cursor:pointer}
+.lwp-card summary::-webkit-details-marker{display:none}
+.lwp-card summary::before{content:'▸';display:inline-block;flex:none;width:1.15em;font-size:1.25em;line-height:.8;font-weight:700;color:var(--lwp-red)}
+.lwp-card details[open]>summary::before{content:'▾'}
+.lwp-card summary:focus-visible{outline:2px solid var(--lwp-red);outline-offset:1px}
+.lwp-section:not([open]){margin:6px 0}
+.lwp-section .lwp-section{margin:6px 0 10px}
+.lwp-section .lwp-section>summary{font-size:13px;border-left-width:2px}
+.lwp-section>summary .lwp-sub{font-weight:400}
+.lwp-rowsec>summary{padding:1px 0}
+.lwp-rowsec[open]>summary{margin-bottom:4px;opacity:.75}
+.lwp-moneysec>summary{display:flex;gap:10px;padding:5px 0}
+[data-lwp-sec^="feat-"] td:nth-child(1){width:96px}[data-lwp-sec^="feat-"] td:nth-child(2){width:34%}
+.lwp-allsec{margin-left:auto;align-self:center;white-space:nowrap}
+.lwp-tiles-ok{display:flex;flex-wrap:wrap;gap:8px;padding:0 0 12px}
+.lwp-tile.is-small{padding:5px 10px;font-size:12.5px;border-left-width:4px}
+.lwp-tile.is-small b{display:inline;font-size:12.5px}
 .lwp-card .lwp-usebar{display:inline-block;width:60px;height:7px;border-radius:4px;background:var(--lwp-soft);vertical-align:middle;position:relative;overflow:hidden;margin-right:4px}
 .lwp-card .lwp-usebar::after{content:'';position:absolute;left:0;top:0;bottom:0;width:var(--p);background:var(--lwp-red)}
 `;
@@ -2784,7 +2798,8 @@ details.lwp-da-sec summary{cursor:pointer}
         computeEntries();
     }
 
-    function computeEntries() {
+    const computeEntries = () => withHold(computeEntriesNow);
+    function computeEntriesNow() {
         ov.train = loadTrainCache();
         ov.entries = ov.buildings.map((b) => {
             const saved = ov.store.buildings[b.id];
@@ -2864,6 +2879,13 @@ details.lwp-da-sec summary{cursor:pointer}
         return lines;
     }
 
+    // Eine Zeile je Wache: „Fahrzeuge 13 · Erweiterungen 5“, Einzelheiten beim Aufklappen
+    function openSummary(open) {
+        const n = new Map();
+        for (const r of open) { const g = r.unknown ? '❔ Ausbildungsstand' : r.group; n.set(g, (n.get(g) || 0) + 1); }
+        return [...n].map(([g, c]) => (g.startsWith('❔') ? `${g} nicht geladen` : `${g} ${c}`)).join(' · ');
+    }
+
     function renderOverviewTable() {
         const list = filteredEntries();
         ov.el.querySelector('[data-lwp-ovsummary]').textContent = `${list.length} Wachen angezeigt`;
@@ -2887,7 +2909,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 <td><a href="/buildings/${e.b.id}" data-lwp-open="${e.b.id}"><b>${esc(e.b.caption)}</b></a><div class="lwp-sub">${esc(e.typeCaption)}${e.template ? `, Vorlage ${esc(e.template.name)}` : ''}</div></td>
                 <td style="white-space:nowrap">${status}${warn}${park}</td>
                 <td class="lwp-right">${e.cost.total ? fmtCredits(e.cost.total) : '<span class="lwp-sub">–</span>'}</td>
-                <td class="lwp-details">${details || '<span class="lwp-sub">nichts offen</span>'}</td></tr>`;
+                <td class="lwp-details">${details ? section(`wl-${e.b.id}`, esc([e.warns.length ? pl(e.warns.length, 'Hinweis', 'Hinweise') : '', openSummary(e.open)].filter(Boolean).join(' · ')), details, false, 'lwp-rowsec') : '<span class="lwp-sub">nichts offen</span>'}</td></tr>`;
         }).join('');
 
         ov.el.querySelector('[data-lwp-ovbody]').innerHTML = body
@@ -2975,7 +2997,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 <label style="font-weight:normal;margin:0"><input type="checkbox" data-lwp-ovproblems ${f.onlyProblems ? 'checked' : ''}> nur Wachen mit Hinweisen</label>
                 <span class="lwp-sub" data-lwp-ovsummary style="margin-left:auto"></span>
             </div>
-            <div class="lwp-bulk">
+            <div style="padding:0 16px">${section('w-bulk', '🗂️ Vorlage zuweisen und Ausbildungsstand', `<div class="lwp-bulk" style="margin:0">
                 <span data-lwp-selcount></span>
                 <select class="form-control input-sm" data-lwp-bulktpl style="width:auto" aria-label="Vorlage">
                     <option value="">Vorlage wählen</option>
@@ -2987,7 +3009,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 <button class="btn btn-link btn-xs" data-lwp-selnone>Auswahl leeren</button>
                 <button class="btn btn-default btn-xs" data-lwp-autoopen style="margin-left:auto" title="Schlägt für jede Wache die passende Vorlage vor">Vorlagen automatisch zuordnen</button>
                 <button class="btn btn-default btn-xs" data-lwp-loadtrain title="Liest die Personalliste jeder Wache mit geplanten Ausbildungen">🎓 Ausbildungsstand laden</button>
-            </div>
+            </div>`)}</div>
             <div class="lwp-scroll">
                 <table class="lwp-table">
                     <thead><tr><th></th><th>Wache</th><th>Status</th><th class="lwp-right">Credits bis Soll</th><th>Offen und Hinweise</th></tr></thead>
@@ -3071,8 +3093,7 @@ details.lwp-da-sec summary{cursor:pointer}
     }
     const STEP_KIND = { level: 'Ausbau', ext: 'Erweiterung', veh: 'Kauf', refit: 'Umrüsten', fix: 'Einsatzbereit machen' };
     // V4: die nächsten 3 Schritte als kurze Liste für die Übersicht
-    function nextStepsPreview(n = 3) {
-        const steps = nextStepsList();
+    function nextStepsPreview(n = 3, steps = nextStepsList()) {
         if (!steps.length) return '';
         let sum = 0;
         const rows = steps.slice(0, n).map((s) => {
@@ -3081,8 +3102,8 @@ details.lwp-da-sec summary{cursor:pointer}
             return statusLine(ok ? 'ok' : 'wip', `<a href="/buildings/${s.b.id}" data-lwp-open="${s.b.id}">${esc(s.b.caption)}</a> · <span class="lwp-sub">${STEP_KIND[s.kind]}</span> ${esc(s.label)} · <b>${fmtCredits(s.cost)}</b> Credits${ok ? '' : ' (Kontostand reicht noch nicht)'}`,
                 s.href ? `<a class="btn btn-default btn-xs" href="${esc(s.href)}" data-lwp-href="${esc(s.href)}">Öffnen</a>` : '');
         }).join('');
-        return `<h5>Nächste Schritte <span class="lwp-sub">(günstigste zuerst · ${steps.length} insgesamt)</span></h5>${rows}
-            <p><a href="#" data-lwp-tab="schritte">Alle ${steps.length} Schritte anzeigen →</a></p>`;
+        return section('st-schritte', `🧭 Nächste Schritte <span class="lwp-sub">(günstigste zuerst · ${steps.length} insgesamt)</span>`, `${rows}
+            <p><a href="#" data-lwp-tab="schritte">Alle ${steps.length} Schritte anzeigen →</a></p>`);
     }
     // Ausbau und Erweiterung direkt per Klick (wie „Ausbau & Dienst“, gleiche Rückfrage). Stufe: immer nur die nächste.
     function stepClickButton(s) {
@@ -3106,6 +3127,7 @@ details.lwp-da-sec summary{cursor:pointer}
         return '';
     }
 
+    const STEPS_TOP = 20; // so viele Schritte stehen offen da, der Rest zum Aufklappen
     function renderSchritteTab() {
         const steps = nextStepsList();
         if (!steps.length) {
@@ -3126,18 +3148,20 @@ details.lwp-da-sec summary{cursor:pointer}
                 <td class="lwp-right">${fmtCredits(s.cost)}</td>
                 <td class="lwp-right lwp-sub">${fmtCredits(sum)}${ok ? '<span class="lwp-afford" title="mit deinem Kontostand bezahlbar">✅</span>' : ''}</td>
                 <td class="lwp-right">${action}</td></tr>`;
-        }).join('');
+        });
+        const table = (list) => `<table class="lwp-table">
+                    <thead><tr><th>Wache</th><th>Schritt</th><th class="lwp-right">Credits</th><th class="lwp-right">Summe</th><th></th></tr></thead>
+                    <tbody>${list.join('')}</tbody></table>`;
         const intro = ov.credits === null
             ? 'Der Kontostand ist nicht verfügbar, daher ohne Budget-Markierung.'
             : `Mit deinem Kontostand von ${fmtCredits(ov.credits)} Credits schaffst du die ersten ${affordable} von ${steps.length} Schritten (mit ✅ markiert).`;
         return `
             <div class="lwp-toolbar"><span>${esc(intro)}</span></div>
             <div class="lwp-scroll">
-                <table class="lwp-table">
-                    <thead><tr><th>Wache</th><th>Schritt</th><th class="lwp-right">Credits</th><th class="lwp-right">Summe</th><th></th></tr></thead>
-                    <tbody>${rows}</tbody>
-                </table>
-                <p class="lwp-sub" style="margin-top:8px">Richtwerte aus dem Katalog; Umrüsten kostet den Kaufpreis des Fahrzeugs oder 10 Coins. Fahrzeuge kaufst du im Spiel; Ausbau und Erweiterung startet der grüne Knopf direkt (mit Rückfrage und Preis).</p>${(da.last ? statusLine(da.last.level, esc(da.last.text)) : '')}
+                ${da.last ? statusLine(da.last.level, esc(da.last.text)) : ''}
+                ${section('schritte-top', rows.length > STEPS_TOP ? `💶 Die ${STEPS_TOP} günstigsten Schritte` : `💶 Alle Schritte (${rows.length})`, table(rows.slice(0, STEPS_TOP)))}
+                ${rows.length > STEPS_TOP ? section('schritte-rest', `… ${pl(rows.length - STEPS_TOP, 'weiterer Schritt', 'weitere Schritte')} (ab ${fmtCredits(steps[STEPS_TOP].cost)} Credits)`, table(rows.slice(STEPS_TOP)), false) : ''}
+                <p class="lwp-sub" style="margin-top:8px">Richtwerte aus dem Katalog; Umrüsten kostet den Kaufpreis des Fahrzeugs oder 10 Coins. Fahrzeuge kaufst du im Spiel; Ausbau und Erweiterung startet der grüne Knopf direkt (mit Rückfrage und Preis).</p>
             </div>`;
     }
 
@@ -3170,7 +3194,22 @@ details.lwp-da-sec summary{cursor:pointer}
 
     // Besatzung + Ausbildungsbedarf aller Wachen (einmal je Rendern berechnet)
     // gaps: nur Handlungsbedarf – 🛑 ausbilden, ⏳ reicht nach Lehrgang, ✅ genug da → nur zuweisen
+    // Ergebnis gemerkt (v0.64.0), bis sich Wachen, Fahrzeuge oder Personallisten ändern – computeEntries setzt ov.train dabei
+    // immer neu. Vorher rechnete jeder Reiterwechsel alles neu (im Spiel gemessen: rund 0,45 s bei 125 Gebäuden).
+    let crewMemo = null;
+    const crewForget = () => { crewMemo = null; };
     function crewOverview(withUnder = false) {
+        const m = crewMemo;
+        if (!m || m.train !== ov.train || m.veh !== ov.vehByBuilding || m.list !== ov.buildings || m.cat !== ov.catalog) {
+            crewMemo = { train: ov.train, veh: ov.vehByBuilding, list: ov.buildings, cat: ov.catalog, res: {} };
+        }
+        const k = withUnder ? 'under' : 'std';
+        const fresh = !crewMemo.res[k];
+        const r = crewMemo.res[k] || (crewMemo.res[k] = crewCompute(withUnder));
+        if (fresh) courseNeedSave(r.gaps);
+        return { issues: r.issues.slice(), gaps: r.gaps.slice(), unknownStations: r.unknownStations }; // Kopien: Aufrufer sortieren
+    }
+    function crewCompute(withUnder) {
         const issues = [];
         const gaps = [];
         const tour = [];
@@ -3233,7 +3272,32 @@ details.lwp-da-sec summary{cursor:pointer}
     }
 
     const secOpen = (name, def) => (ov.secOpen && name in ov.secOpen ? ov.secOpen[name] : def);
-    const section = (name, title, inner, def = true) => `<details class="lwp-section" data-lwp-sec="${name}" ${secOpen(name, def) ? 'open' : ''}><summary>${title}</summary>${inner}</details>`;
+    // Aufklappbarer Bereich. def = Zustand ohne eigene Wahl; abweichende Wahl merkt sich der Planer je Gerät (secRemember)
+    const section = (name, title, inner, def = true, cls = 'lwp-section') => {
+        const open = secOpen(name, def);
+        return `<details class="${cls}" data-lwp-sec="${esc(name)}" data-lwp-def="${def ? 1 : 0}" data-lwp-was="${open ? 1 : 0}" ${open ? 'open' : ''}><summary>${title}</summary>${inner}</details>`;
+    };
+    const SECOPEN_KEY = 'lwp_secopen';
+    // Nur Abweichungen vom Standard speichern, sonst wächst die Liste (jede Wache hat einen eigenen Bereich)
+    function secRemember(list) {
+        const saved = { ...(GM_getValue(SECOPEN_KEY, null) || {}) };
+        ov.secOpen = ov.secOpen || {};
+        for (const d of list) {
+            const k = d.dataset.lwpSec;
+            const open = d.dataset.lwpWas === '1';
+            ov.secOpen[k] = open;
+            if (open === (d.dataset.lwpDef === '1')) delete saved[k]; else saved[k] = open;
+        }
+        GM_setValue(SECOPEN_KEY, saved);
+    }
+    // „Alle auf / Alle zu“: in der Wachen-Liste nur die Zeilen, sonst alle Bereiche der offenen Seite
+    function secAll(open) {
+        const pane = ov.el.querySelector('[data-lwp-tabpane]');
+        const rows = pane.querySelectorAll('.lwp-rowsec');
+        const list = [...(rows.length ? rows : pane.querySelectorAll('[data-lwp-sec]'))].filter((d) => d.open !== open);
+        for (const d of list) { d.dataset.lwpWas = open ? '1' : '0'; d.open = open; }
+        if (list.length) secRemember(list);
+    }
     const stationLink = (b) => `<a href="/buildings/${b.id}" data-lwp-open="${b.id}"><b>${esc(b.caption)}</b></a>`;
     const hrefBtn = (href, label, title = '') => `<a class="btn btn-default btn-xs" href="${href}" data-lwp-href="${href}"${title ? ` title="${esc(title)}"` : ''}>${label}</a>`;
     // Fahrzeugname als Link aufs Fahrzeug (öffnet im Spiel-Fenster)
@@ -3276,10 +3340,9 @@ details.lwp-da-sec summary{cursor:pointer}
     function kursPreview(gaps, n = 3) {
         const list = gaps.filter((g) => g.level === 'wip' && g.fixes.length);
         if (!list.length) return '';
-        return `<h5>🎓 Im Lehrgang – schon jetzt zuweisen <span class="lwp-sub">(${list.length} insgesamt · zählt ab Abschluss)</span></h5>
-            ${list.slice(0, n).map((g) => statusLine('wip', `${stationLink(g.b)} · ${esc(g.cap)}: ${g.inKurs} im Lehrgang${(() => { const e = kursEnd(g.b.id, g.key); return e ? ` (fertig ${esc(fmtDate(e))})` : ''; })()} – zuweisen bei ${vehNames(g.fixes)}`,
+        return section('st-kurs', `🎓 Im Lehrgang – schon jetzt zuweisen <span class="lwp-sub">(${list.length} insgesamt · zählt ab Abschluss)</span>`, `${list.slice(0, n).map((g) => statusLine('wip', `${stationLink(g.b)} · ${esc(g.cap)}: ${g.inKurs} im Lehrgang${(() => { const e = kursEnd(g.b.id, g.key); return e ? ` (fertig ${esc(fmtDate(e))})` : ''; })()} – zuweisen bei ${vehNames(g.fixes)}`,
                 g.fixes.length > 1 ? zuwButtons(g.fixes) : hrefBtn(zuwHref(g.fixes[0]), '👥 Personal zuweisen'))).join('')}
-            ${list.length > n ? '<p><a href="#" data-lwp-tab="besatzung">Alle unter Personal →</a></p>' : ''}`;
+            ${list.length > n ? '<p><a href="#" data-lwp-tab="besatzung">Alle unter Personal →</a></p>' : ''}`);
     }
 
     // D4: die wichtigsten Besatzungs-Probleme für die Übersicht – schnellste zuerst:
@@ -3299,9 +3362,8 @@ details.lwp-da-sec summary{cursor:pointer}
         const seen = new Set();
         const all = [...quick, ...empty, ...train].filter((x) => !seen.has(x.id) && seen.add(x.id));
         if (!all.length) return '';
-        return `<h5>Besatzung – zuerst erledigen <span class="lwp-sub">(schnellste zuerst · ${all.length} insgesamt)</span></h5>
-            ${all.slice(0, n).map((x) => statusLine(x.lvl, x.html, x.act)).join('')}
-            <p><a href="#" data-lwp-tab="besatzung">Alle Besatzungs-Punkte anzeigen →</a></p>`;
+        return section('st-crew', `👥 Besatzung – zuerst erledigen <span class="lwp-sub">(schnellste zuerst · ${all.length} insgesamt)</span>`, `${all.slice(0, n).map((x) => statusLine(x.lvl, x.html, x.act)).join('')}
+            <p><a href="#" data-lwp-tab="besatzung">Alle Besatzungs-Punkte anzeigen →</a></p>`);
     }
 
     // N1: Freie Schulräume jetzt belegen. Je Lehrgang (meiste Fehlende zuerst) so viele Räume wie nötig
@@ -3350,7 +3412,7 @@ details.lwp-da-sec summary{cursor:pointer}
             + (noRoom.length ? noRoom.map((e) => statusLine(e.own ? 'wip' : 'unk', `<b>${esc(e.cap)}</b>: noch ${pl(e.rooms, 'Raum', 'Räume')} nötig – ${e.own ? `alle passenden Räume belegt${e.nextFree ? `, frei ab ${esc(fmtDate(e.nextFree))}` : ''}` : 'keine eigene Schule, Verbandsschule nutzen'}`)).join('') : '')
             + spare.map((x) => statusLine('ok', `${esc(x.b.caption)}: ${pl(x.n, 'Raum', 'Räume')} frei – kein dringender Bedarf <span class="lwp-sub">(Lehrgänge für geplante Fahrzeuge zeigt die Schule selbst)</span>`,
                 hrefBtn(`/buildings/${x.b.id}`, 'Zur Schule'))).join('');
-        return `<h5>🏫 Freie Schulräume jetzt belegen <span class="lwp-sub">(${pl(picks.length, 'Raum', 'Räume')} sinnvoll nutzbar · je ${SEATS_PER_ROOM} Plätze)</span></h5>${lines}`;
+        return section(n === Infinity ? 'raeume' : 'st-raeume', `🏫 Freie Schulräume jetzt belegen <span class="lwp-sub">(${pl(picks.length, 'Raum', 'Räume')} sinnvoll nutzbar · je ${SEATS_PER_ROOM} Plätze)</span>`, lines);
     }
 
     function schoolSummaryLines(gaps) {
@@ -3400,9 +3462,8 @@ details.lwp-da-sec summary{cursor:pointer}
             }).join('');
         const ausbildung = `
             ${roomPlanHtml(gaps)}
-            <h5>Ausbildung je Lehrgang</h5>
-            ${schoolSummaryLines(gaps)}
-            ${gapLines || statusLine('ok', 'Kein Ausbildungsbedarf für die vorhandenen Fahrzeuge (geladene Wachen).')}
+            ${section('lehrgang', '🎓 Ausbildung je Lehrgang', schoolSummaryLines(gaps) || statusLine('ok', 'Kein Lehrgang nötig.'))}
+            ${section('lueckejewache', `🚒 Ausbildung je Wache (${gaps.length})`, gapLines || statusLine('ok', 'Kein Ausbildungsbedarf für die vorhandenen Fahrzeuge (geladene Wachen).'))}
             ${unknownStations ? statusLine('unk', `${pl(unknownStations, 'Wache', 'Wachen')}: Ausbildungsstand noch nicht gelesen – „Personal prüfen“ klicken`) : ''}
             <p class="lwp-sub">Zählt nur vorhandene Fahrzeuge (volle Besatzung). Geplante Fahrzeuge rechnet die Schulseite zusätzlich mit.
             „Zur Schule“ öffnet die Schule mit vorausgewähltem Lehrgang – Teilnehmer und Start wählst du dort selbst.</p>`;
@@ -3448,6 +3509,7 @@ details.lwp-da-sec summary{cursor:pointer}
             </div>
             <div class="lwp-scroll">
                 ${section('ausbildung', `🎓 Ausbildungsbedarf (${gapCnt('bad')} ${SYM.bad} · ${gapCnt('wip')} ${SYM.wip} · ${gapCnt('ok')} ${SYM.ok})`, ausbildung)}
+                ${section('werkann', '🔎 Wer kann was? <span class="lwp-sub">(Ausbildung suchen)</span>', whoCanHtml())}
                 ${section('besatzung', `👥 Fahrzeuge (${cnt('bad')} ${SYM.bad} · ${cnt('unk')} ${SYM.unk})`, besatzung)}
                 ${section('fms6', `${SYM.off} Außer Dienst – Status 6 (${off.length})`, ausserDienst, false)}
             </div>`;
@@ -3500,7 +3562,14 @@ details.lwp-da-sec summary{cursor:pointer}
                 collectCalendar(ov.buildings, ov.vehByBuilding, ov.catalog)
                     .then((ev) => { ov.calEvents = ev; })
                     .catch((e) => { console.error('[Wachenplaner] Kalender', e); ov.calEvents = []; diag(`Kalender konnte nicht geladen werden (${e.message}).`); })
-                    .finally(() => { ov.calLoading = false; if (ov.tab === 'start' && ov.el && ov.el.style.display !== 'none') renderKeepScroll(); });
+                    .finally(() => {
+                        ov.calLoading = false;
+                        crewForget(); // Lehrgangs-Enden stehen auch in den Ausbildungstexten
+                        if (ov.tab !== 'start' || !ov.el || ov.el.style.display === 'none') return;
+                        // Nur den Kalender austauschen – die ganze Übersicht neu zu zeichnen kostete im Spiel fast 1 s
+                        const box = ov.el.querySelector('[data-lwp-sec="kal"]');
+                        if (box && ov.calEvents && ov.calEvents.length) box.outerHTML = kalenderHtml(); else renderKeepScroll();
+                    });
             }
             return section('kal', '📅 Kalender', '<p class="lwp-empty">⏳ Lade Lehrgänge und Bauten …</p>');
         }
@@ -3822,10 +3891,7 @@ details.lwp-da-sec summary{cursor:pointer}
                         </div>
                     </article>`;
                 }).join('');
-                return `<section class="lwp-tplgroup">
-                    <h3 class="lwp-tplgroup-head">${esc(typeCaption(ov.catalog, type))}<span>${list.length} ${list.length === 1 ? 'Vorlage' : 'Vorlagen'}</span></h3>
-                    <div class="lwp-tplgrid">${cards}</div>
-                </section>`;
+                return section(`tpl-${type}`, `${esc(typeCaption(ov.catalog, type))} <span class="lwp-sub">${list.length} ${list.length === 1 ? 'Vorlage' : 'Vorlagen'}</span>`, `<div class="lwp-tplgrid">${cards}</div>`);
             }).join('');
 
         return `
@@ -3890,19 +3956,20 @@ details.lwp-da-sec summary{cursor:pointer}
         return `
             <div class="lwp-toolbar">
                 <span>Aktuell: ${esc(count(ov.store))}. Datei-Export ${last ? `zuletzt am ${esc(fmtDate(last))}` : 'noch nie'}.</span>
-                <span class="lwp-sub" data-lwp-listsrc title="Wachen-/Fahrzeuglisten lädt der Planer selbst vom Spiel; Katalog (Personal, Preise, Typen) online, sonst eingebauter Stand">Spieldaten: ${['/api/buildings', '/api/vehicles'].map((u) => `${u.slice(5) === 'buildings' ? 'Wachen' : 'Fahrzeuge'} ${listSource[u] === 'lssm' ? '✅ übernommen' : listSource[u] === 'spiel' ? '⬇️ selbst geladen' : '–'}`).join(', ')} · Katalog: ${catalogSource === 'online' ? '✅ online' : catalogSource === 'cache' ? '🔁 gespeichert (online nicht erreichbar)' : catalogSource === 'builtin' ? `📦 eingebaut, Stand ${CATALOG_BUILTIN_STAND.split('-').reverse().join('.')} (online nicht erreichbar)` : '–'}</span>
+                <span class="lwp-sub" data-lwp-listsrc title="Wachen-/Fahrzeuglisten lädt der Planer selbst vom Spiel; der Katalog (Personal, Preise, Typen) ist eingebaut und lässt sich unten aus dem Spiel auffrischen">Spieldaten: ${['/api/buildings', '/api/vehicles'].map((u) => `${u.slice(5) === 'buildings' ? 'Wachen' : 'Fahrzeuge'} ${listSource[u] === 'lssm' ? '✅ übernommen' : listSource[u] === 'spiel' ? '⬇️ selbst geladen' : '–'}`).join(', ')} · Katalog: ${catalogStandText()}</span>
                 <button class="btn btn-danger btn-sm" data-lwp-ovexport style="margin-left:auto">Jetzt als Datei sichern</button>
                 <button class="btn btn-default btn-sm" data-lwp-ovimport>Datei einlesen</button>
             </div>
-            ${syncBoxHtml()}
             <div class="lwp-scroll">
-                <p class="lwp-sub" style="margin:4px 0 8px">Der Planer legt automatisch Schnappschüsse an: höchstens alle 12 Stunden und vor Import, Zuweisen und Löschen von Vorlagen. Die letzten ${BACKUP_MAX} bleiben erhalten. Beim Wiederherstellen wird der jetzige Stand vorher selbst gesichert.</p>
-                ${section('speicher', '🧹 Speicher', storageHtml(), false)}
-                ${section('selftest', `🩺 Selbsttest – liest der Planer das Spiel noch richtig? (${selftestBroken().length ? `${SYM.bad} ${selftestBroken().length}` : SYM.ok})`, selftestHtml(), selftestBroken().length > 0)}
+                ${syncBoxHtml()}
+                ${section('backups', `💾 Schnappschüsse (${backups.length})`, `<p class="lwp-sub" style="margin:4px 0 8px">Der Planer legt automatisch Schnappschüsse an: höchstens alle 12 Stunden und vor Import, Zuweisen und Löschen von Vorlagen. Die letzten ${BACKUP_MAX} bleiben erhalten. Beim Wiederherstellen wird der jetzige Stand vorher selbst gesichert.</p>
                 <table class="lwp-table">
                     <thead><tr><th>Zeitpunkt</th><th>Anlass</th><th>Inhalt</th><th></th></tr></thead>
                     <tbody>${rows || '<tr><td colspan="4"><p class="lwp-empty">Noch kein Schnappschuss. Der erste entsteht beim nächsten Speichern.</p></td></tr>'}</tbody>
-                </table>
+                </table>`)}
+                ${section('katalog', `📚 Katalog (${unknownTypes().length ? `${SYM.warn} ${unknownTypes().length} unbekannt` : SYM.ok})`, catalogHtml(), unknownTypes().length > 0 || katRun.busy)}
+                ${section('speicher', '🧹 Speicher', storageHtml(), false)}
+                ${section('selftest', `🩺 Selbsttest – liest der Planer das Spiel noch richtig? (${selftestBroken().length ? `${SYM.bad} ${selftestBroken().length}` : SYM.ok})`, selftestHtml(), selftestBroken().length > 0)}
             </div>`;
     }
 
@@ -3944,11 +4011,12 @@ details.lwp-da-sec summary{cursor:pointer}
         const pages = (TAB_GROUPS.find((x) => x[0] === id) || TAB_GROUPS[0])[2].map((p) => p[0]);
         return pages.includes((last || {})[id]) ? last[id] : pages[0];
     }
-    function tabNav() {
+    function tabNav(body) {
         const g = groupOf(ov.tab);
         const main = TAB_GROUPS.map(([id, label, pages]) => `<a href="#" class="${g[0] === id ? 'is-active' : ''}" data-lwp-group="${id}" data-lwp-pages="${pages.map((p) => p[0]).join(' ')}"${g[0] === id ? ' aria-current="page"' : ''}>${label}</a>`).join('');
         const subs = g[2].length < 2 ? '' : `<nav class="lwp-subtabs" aria-label="Unterreiter">${g[2].map(([id, label]) => `<button type="button" class="btn btn-xs ${ov.tab === id ? 'btn-danger' : 'btn-default'}" data-lwp-tab="${id}" aria-pressed="${ov.tab === id}">${label}</button>`).join('')}</nav>`;
-        return `<nav class="lwp-tabs">${main}</nav>${subs}`;
+        const all = !/data-lwp-sec=/.test(body) ? '' : '<span class="lwp-allsec"><button type="button" class="btn btn-link btn-xs" data-lwp-secall="1" title="Alle Themen dieser Seite aufklappen">▾ Alle auf</button><button type="button" class="btn btn-link btn-xs" data-lwp-secall="0" title="Alle Themen dieser Seite einklappen">▸ Alle zu</button></span>';
+        return `<nav class="lwp-tabs">${main}${all}</nav>${subs}`;
     }
 
     // Reiter „Übersicht“ (Start): Kennzahlen als Kacheln, ein Klick springt in den passenden Reiter
@@ -3985,10 +4053,13 @@ details.lwp-da-sec summary{cursor:pointer}
         const tileKeys = ['crew', 'train', 'school', 'off', 'aus', 'plan', 'warn', 'refit'];
         const tile = (tab, level, head, big, sub) => {
             const d = delta[tileKeys[ti++]];
-            return `<a href="#" class="lwp-tile is-${level}" data-lwp-tab="${tab}">
-            <div class="lwp-tile-head"><span class="lwp-tile-sym" aria-hidden="true">${SYM[level]}</span> <span>${head}</span></div><b>${big}</b><div class="lwp-sub">${sub}</div>${d ? `<div class="lwp-delta">${d}</div>` : ''}</a>`;
+            // Erledigtes klein in eine eigene Zeile, damit die Probleme auffallen (Symbol + Text, nie nur Farbe)
+            if (level === 'ok') return { level, html: `<a href="#" class="lwp-tile is-ok is-small" data-lwp-tab="${tab}" title="${esc(sub)}${d ? ` · ${d}` : ''}"><span aria-hidden="true">${SYM.ok}</span> ${head}: <b>${big}</b></a>` };
+            return { level, html: `<a href="#" class="lwp-tile is-${level}" data-lwp-tab="${tab}">
+            <div class="lwp-tile-head"><span class="lwp-tile-sym" aria-hidden="true">${SYM[level]}</span> <span>${head}</span></div><b>${big}</b><div class="lwp-sub">${sub}</div>${d ? `<div class="lwp-delta">${d}</div>` : ''}</a>` };
         };
-        const tiles = [
+        const steps = nextStepsList();
+        const allTiles = [
             tile('besatzung', crewBad ? 'bad' : crewUnk ? 'unk' : 'ok', 'Besatzung', crewBad ? pl(crewBad, 'Fahrzeug', 'Fahrzeuge') : 'in Ordnung',
                 crewBad ? `leer oder ohne Pflichtausbildung${crewUnk ? ` · ${crewUnk} unbekannt` : ''}` : crewUnk ? `${crewUnk} unbekannt – „Personal prüfen“` : 'alle geprüften Fahrzeuge passen'),
             tile('besatzung', missing ? 'bad' : unknownStations ? 'unk' : 'ok', 'Ausbildung', missing ? pl(missing, 'Person', 'Personen') : 'kein Bedarf',
@@ -3998,15 +4069,19 @@ details.lwp-da-sec summary{cursor:pointer}
             tile('besatzung', off.length ? 'warn' : 'ok', 'Außer Dienst (Status 6)', pl(off.length, 'Fahrzeug', 'Fahrzeuge'), off.length ? `${offCrewed} davon mit Personal` : 'alle im Dienst'),
             tile('dienst', aus.length ? 'warn' : 'ok', 'Ausbaubar', aus.length ? `${aus.length} Gebäude` : 'alles max.',
                 aus.length ? (affordable !== null ? `${affordable} sofort bezahlbar` : 'Stufen offen') : 'alle auf Höchststufe'),
-            tile('schritte', openTotal ? 'warn' : 'ok', 'Plan', `${openTotal} offene Punkte`, `${planned.length} Wachen geplant · davon ${nextStepsList().length} Schritte mit Kosten (${fmtCredits(costTotal)} Credits bis zum Soll)`),
+            tile('schritte', openTotal ? 'warn' : 'ok', 'Plan', `${openTotal} offene Punkte`, `${planned.length} Wachen geplant · davon ${steps.length} Schritte mit Kosten (${fmtCredits(costTotal)} Credits bis zum Soll)`),
             tile('wachen', warnTotal ? 'warn' : 'ok', 'Hinweise', `${warnTotal} Wachen`, warnTotal ? 'Erweiterung nicht einsatzbereit u. Ä.' : 'keine'),
             tile('umruesten', refitOpen ? 'warn' : 'ok', 'Umrüsten', refitOpen ? pl(refitOpen, 'Fahrzeug', 'Fahrzeuge') : 'alles fertig',
                 refitOpen ? `${refitNow} jetzt sinnvoll · ca. ${fmtCredits(refitCost)} Credits` : 'auf deinem Umrüst-Stand'),
-        ].join('');
+        ];
+        const order = ['bad', 'warn', 'wip', 'unk', 'off'];
+        const big = allTiles.filter((x) => x.level !== 'ok').sort((a, b) => order.indexOf(a.level) - order.indexOf(b.level));
+        const small = allTiles.filter((x) => x.level === 'ok');
         const toLoad = crewLoadIds().length;
         return `
             <div class="lwp-scroll">
-                <div class="lwp-tiles">${tiles}</div>
+                ${big.length ? `<div class="lwp-tiles">${big.map((x) => x.html).join('')}</div>` : ''}
+                ${small.length ? `<div class="lwp-tiles-ok">${small.map((x) => x.html).join('')}</div>` : ''}
                 ${toLoad ? `<div class="lwp-mini" title="Personalliste fehlt oder ist älter als 1 Std. – Besatzung und Ausbildung dort ungenau">
                     ${infoChip('unk', `👥 Personal veraltet: ${pl(toLoad, 'Wache', 'Wachen')}`)}
                     <button class="btn btn-default btn-xs" data-lwp-crewload>Personal prüfen</button></div>` : ''}
@@ -4015,7 +4090,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 ${crewTopPreview(issues, gaps, 3)}
                 ${roomPlanHtml(gaps, 3)}
                 ${kursPreview(gaps, 3)}
-                ${nextStepsPreview(3)}
+                ${nextStepsPreview(3, steps)}
                 ${lageKhHtml()}
             </div>`;
     }
@@ -4041,7 +4116,8 @@ details.lwp-da-sec summary{cursor:pointer}
         return `<span class="lwp-head-money">💰 ${fmtCredits(ov.credits)} Credits${n ? ` <span class="lwp-head-sub">· ${pl(n, 'Ausbau', 'Ausbauten')} sofort bezahlbar</span>` : ''}</span>`;
     }
 
-    function renderOverview() {
+    const renderOverview = () => withHold(renderOverviewNow);
+    function renderOverviewNow() {
         const body = ov.tab === 'start' ? renderStartTab()
             : ov.tab === 'wachen' ? renderWachenTab()
             : ov.tab === 'schritte' ? renderSchritteTab()
@@ -4072,7 +4148,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 ${DIAG.size ? `<div style="padding:8px 15px 0">${diagHtml()}</div>` : ''}
                 ${exportReminder()}
                 ${ov.tab === 'wachen' ? overviewKpis() : ''}
-                ${tabNav()}
+                ${tabNav(body)}
                 <div class="lwp-tabpane" data-lwp-tabpane>${body}</div>
             </div>`;
         applyTheme(ov.el.querySelector('.lwp-card'));
@@ -4095,6 +4171,7 @@ details.lwp-da-sec summary{cursor:pointer}
             setInterval(() => { liveTick().catch((e) => console.warn('[Wachenplaner] Live', e)); }, 4000);
         }
         ov.el.style.display = 'block';
+        if (!ov.secOpen) ov.secOpen = { ...(GM_getValue(SECOPEN_KEY, null) || {}) };
         ov.editTpl = null;
         // Abgleich im Hintergrund (beim Öffnen immer, auch kurz nach dem letzten); kam etwas von anderen Geräten
         // (Pläne oder Einsätze), neu einlesen und neu zeichnen – sonst zeigt der Reiter Einsätze den alten Stand
@@ -4195,7 +4272,11 @@ details.lwp-da-sec summary{cursor:pointer}
         // Auf-/zugeklappte Bereiche merken (toggle blubbert nicht → capture)
         ov.el.addEventListener('toggle', (ev) => {
             const d = ev.target;
-            if (d && d.matches && d.matches('[data-lwp-sec]')) (ov.secOpen = ov.secOpen || {})[d.dataset.lwpSec] = d.open;
+            if (!d || !d.matches || !d.matches('[data-lwp-sec]')) return;
+            // Beim Zeichnen meldet der Browser jeden offenen Bereich einmal – nur echte Klicks merken
+            if (d.open === (d.dataset.lwpWas === '1')) return;
+            d.dataset.lwpWas = d.open ? '1' : '0';
+            secRemember([d]);
         }, true);
         ov.el.addEventListener('click', (ev) => {
             const t = ev.target;
@@ -4205,6 +4286,8 @@ details.lwp-da-sec summary{cursor:pointer}
             if ((ov.tab === 'dienst' || ov.tab === 'schritte') && daClick(t)) return;
             if (ov.tab === 'geld' && geldClick(t)) return;
             if (ov.tab === 'einstellungen' && einstellungenClick(t)) return;
+            const sall = on('[data-lwp-secall]');
+            if (sall) { secAll(sall.dataset.lwpSecall === '1'); return; }
             const esub = on('[data-lwp-esub]');
             if (esub) { ev.preventDefault(); ov.einsSub = esub.dataset.lwpEsub; renderOverview(); return; }
             if (on('[data-lwp-ovreload]')) { openOverview(true); return; }
@@ -4229,6 +4312,7 @@ details.lwp-da-sec summary{cursor:pointer}
             if (on('[data-lwp-swsignal]')) { swSignalToggle(); renderKeepScroll(); return; }
             const st = on('[data-lwp-selftestnow]');
             if (st) { st.disabled = true; runSelftestNow(st).then(() => { (ov.secOpen = ov.secOpen || {}).selftest = true; renderOverview(); }); return; }
+            if (on('[data-lwp-katalog]')) { refreshCatalog(); return; }
             if (on('[data-lwp-cleanup]')) { cleanupStorage(ov.buildings, Object.values(ov.vehByBuilding).flat(), true); (ov.secOpen = ov.secOpen || {}).speicher = true; renderOverview(); return; }
             if (on('[data-lwp-orphans]')) { removeOrphanPlans(); (ov.secOpen = ov.secOpen || {}).speicher = true; renderOverview(); return; }
 
@@ -4262,6 +4346,7 @@ details.lwp-da-sec summary{cursor:pointer}
             if (on('[data-lwp-bulkassign]')) { bulkAssign(ov.el.querySelector('[data-lwp-bulktpl]').value); return; }
             if (on('[data-lwp-bulkdetach]')) { bulkDetach(); return; }
             if (on('[data-lwp-crewload]')) { loadCrew(on('[data-lwp-crewload]')); return; }
+            if (on('[data-lwp-wholoads]')) { whoLoad(on('[data-lwp-wholoads]')); return; }
             const va = on('[data-lwp-vehcheckall]');
             if (va) { va.disabled = true; checkSameNameGroups(va).then(() => renderOverview()); return; }
             const vc = on('[data-lwp-vehcheck]');
@@ -4401,6 +4486,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 ov.el.querySelector('[data-lwp-selcount]').textContent = `${ov.selected.size} ausgewählt`;
                 return;
             }
+            if (t.matches('[data-lwp-who]')) { ov.who = t.value; renderKeepScroll(); return; }
             if (t.matches('[data-lwp-crewunder]')) { ov.crewFilter = { under: t.checked }; renderOverview(); return; }
             if (t.matches('[data-lwp-aaosearch]')) { ov.aaoSearch = t.value; renderOverview(); return; }
             if (t.matches('[data-lwp-aaoseen]')) { ov.aaoSeenOnly = t.checked; renderOverview(); return; }
@@ -5038,7 +5124,7 @@ details.lwp-da-sec summary{cursor:pointer}
     // Nicht für Arzt-/Führungsplätze (GRTW/NAW/GW-Bergrettung: 1 Notarzt, FuStW (DGL): 1 Dienstgruppenleiter)
     const WISH_SKIP_KEYS = ['notarzt', 'police_service_group_leader'];
     const CREWWISH_KEY = 'lwp_crewwish';
-    const crewWishes = () => GM_getValue(CREWWISH_KEY, { '*': true }) || {};
+    const crewWishes = () => gmHeld(CREWWISH_KEY, { '*': true }) || {};
     const wishOn = (t) => { const w = crewWishes(); return t in w ? !!w[t] : !!w['*']; };
     // Je Schulart: Mindestzahlen (ohne „alle müssen“) und Platzzahl
     const wishGroups = (cat) => {
@@ -5387,8 +5473,8 @@ details.lwp-da-sec summary{cursor:pointer}
     // Zugfahrzeug kommt immer mit (das Spiel holt es zum Anhänger). Gibt es mehr Fahrzeuge eines Typs als die AAO
     // verlangt, kommen die mit den meisten Leuten zuerst in die Auswahl (welches das Spiel nimmt, ist offen).
     function aaoTeamsFor(trailer, vehicles, catalog) {
-        const list = ((GM_getValue('lwp_aaolist', null) || {}).list) || [];
-        const typeClasses = ((GM_getValue('lwp_aaoclasses', null) || {}).types) || {};
+        const list = ((gmHeld('lwp_aaolist', null) || {}).list) || [];
+        const typeClasses = ((gmHeld('lwp_aaoclasses', null) || {}).types) || {};
         const cat = catalog.vehicles[trailer.vehicle_type] || {};
         const tractorTypes = (cat.tractiveVehicles || []).map(Number);
         const fixed = trailer.tractive_vehicle_id && !trailer.tractive_random ? vehicles.find((x) => x.id === trailer.tractive_vehicle_id) : null;
@@ -5434,13 +5520,14 @@ details.lwp-da-sec summary{cursor:pointer}
             }
         }
         GM_setValue(FLEET_KEY, { ts: Date.now(), types });
+        if (gmHold) delete gmHold[FLEET_KEY];
     }
     // Wie viele mit Ausbildung `key` bringt ein Fahrzeug dieser Typen von einer ANDEREN Wache sicher mit?
     // Nur wenn auf jedem dieser Typen alle die Ausbildung haben müssen (GW-Wasserrettung) – dann zählt die
     // kleinste Besatzung dieser Fahrzeuge (welches das Spiel schickt, ist offen). Sonst 0.
     function outsideTrained(types, key, bid, catalog) {
         if (!types.every((t) => trainingRules(catalog.vehicles[t] || {}).some((r) => r.key === key && r.all))) return 0;
-        const fleet = ((GM_getValue(FLEET_KEY, null) || {}).types) || {};
+        const fleet = ((gmHeld(FLEET_KEY, null) || {}).types) || {};
         const crews = types.flatMap((t) => fleet[t] || []).filter((x) => x.b !== String(bid) && x.n > 0).map((x) => x.n);
         return crews.length ? Math.min(...crews) : 0;
     }
@@ -7625,9 +7712,9 @@ details.lwp-da-sec summary{cursor:pointer}
         let draw = () => {};
         let plannedPicks = [];
         let planned = 0; // Einsatzkräfte aus dem AAO-Vorschlag, die noch nicht alarmiert sind (für die Betreuung)
-        // Besatzung aus dem gespeicherten bzw. eingebauten Katalog: nie auf den Online-Katalog warten (Server weg = 20 s ohne Einsatzhilfe)
+        // Besatzung aus dem eigenen Katalog (liegt im Script, kein Warten auf Server)
         const persMissing = () => { const e = document.querySelector('#missing_text'); return e ? fwMissingFromGame(((e.querySelector('[data-requirement-type="personnel"]') || e).textContent || '')) : null; };
-        const seatsOf = m.ca || m.pe || persMissing() !== null ? { ...CATALOG_BUILTIN.vehicles, ...((GM_getValue(CATALOG_KEY, null) || {}).vehicles || {}) } : {};
+        const seatsOf = m.ca || m.pe || persMissing() !== null ? gameCatalog().vehicles : {};
         if (m.p || m.pe || m.ca || m.cr || m.gp || m.fu || persMissing() !== null) {
             injectStyles();
             const pbox = document.createElement('div');
@@ -7919,11 +8006,11 @@ details.lwp-da-sec summary{cursor:pointer}
     // ---------------------------------------------------------------
     const CLEANUP_KEY = 'lwp_cleanup';
     const STORAGE_KEYS = {
-        lwp_data: 'Pläne und Vorlagen', lwp_backups: 'Schnappschüsse', lwp_missions9: 'Einsatzliste (gepackt)', lwp_catalog: 'Katalog (online)',
+        lwp_data: 'Pläne und Vorlagen', lwp_backups: 'Schnappschüsse', lwp_missions9: 'Einsatzliste (gepackt)', lwp_catalog: 'Katalog (aufgefrischt)',
         lwp_train: 'Personal & Ausbildung je Wache', lwp_cal: 'Kalender', lwp_limits: 'Umrüst-Grenzen', lwp_crewmax: 'Besatzungsgrößen',
         lwp_aaolist: 'AAO-Knöpfe', lwp_aaoclasses: 'AAO-Klassen', lwp_missionseen: 'Gesehene Einsätze', lwp_fms6: 'Status 6',
         lwp_known_buildings: 'Bekannte Wachen', lwp_kpihist: 'Kachel-Verlauf', lwp_selftest: 'Selbsttest', lwp_refitting: 'Laufende Umrüstungen', lwp_crewdirty: 'Neu lesen nach Zuweisung',
-        lwp_refittargets: 'Umrüst-Ziele', lwp_fixtractors: 'Feste Zugfahrzeuge',
+        lwp_refittargets: 'Umrüst-Ziele', lwp_fixtractors: 'Feste Zugfahrzeuge', lwp_mlog: 'Gezählte Einsätze (8 Tage)',
     };
 
     function cleanupStorage(buildings, vehicles, force = false) {
@@ -8825,8 +8912,7 @@ details.lwp-da-sec summary{cursor:pointer}
             : c.lastError ? statusLine('bad', `Abgleich fehlgeschlagen (${esc(c.lastError)}${c.lastErrorTs ? `, ${esc(fmtDate(c.lastErrorTs))}` : ''}). Pläne bleiben hier gespeichert und werden beim nächsten Mal abgeglichen.`)
                 : c.lastSync ? statusLine('ok', `Abgeglichen ${esc(fmtDate(c.lastSync))}${c.lastHere ? ` · ${c.lastHere} Einträge von anderen Geräten übernommen` : ''}${c.lastThere ? ` · ${c.lastThere} hochgeladen` : ''}${c.lastLog ? ` · ${c.lastLog} Einsätze von anderen Geräten ins Protokoll` : ''}`)
                     : statusLine('wip', 'Schlüssel eingetragen – noch nicht abgeglichen.');
-        return `<div class="lwp-section-box" style="margin:10px 0;padding:8px 10px;border:1px solid var(--lwp-line);border-radius:6px">
-            <b>🔄 Abgleich zwischen Geräten (GitHub-Gist)</b>
+        return section('sync', '🔄 Abgleich zwischen Geräten (GitHub-Gist)', `<div class="lwp-section-box" style="margin:6px 0;padding:8px 10px;border:1px solid var(--lwp-line);border-radius:6px">
             <div class="lwp-sub">Pläne, Vorlagen, Einstellungen, Einsatz-Protokoll und Verbands-Aktivität gleich auf allen Geräten. Gespeichert in einem geheimen Gist deines GitHub-Kontos
             (nicht auffindbar, aber für jeden lesbar, der die genaue Adresse kennt). Je Wache/Vorlage gewinnt die neuere Änderung; vorher wird ein Schnappschuss angelegt.</div>
             ${st}
@@ -8835,7 +8921,7 @@ details.lwp-da-sec summary{cursor:pointer}
         : `<div style="margin-top:6px"><input type="text" autocomplete="off" spellcheck="false" name="lwp-gist-key" data-lwp-synctoken placeholder="GitHub-Schlüssel (ghp_…) einfügen" style="width:min(360px,100%);-webkit-text-security:disc">
                 <button class="btn btn-default btn-xs" data-lwp-syncsave>Speichern und abgleichen</button>
                 <div class="lwp-sub">Schlüssel anlegen: GitHub → Settings → Developer settings → Personal access tokens → Tokens (classic) → nur „gist“ ankreuzen. Er bleibt nur auf diesem Gerät.</div></div>`}
-        </div>`;
+        </div>`);
     }
     async function syncBoxClick(t) {
         if (t.closest('[data-lwp-syncsave]')) {
@@ -9036,12 +9122,17 @@ details.lwp-da-sec summary{cursor:pointer}
                 ${msg}
                 ${exts ? `<div class="lwp-da-sec">Erweiterungen</div><ul class="lwp-da-list">${exts}</ul>` : ''}
                 ${hasPlan ? '' : '<div class="lwp-sub">❔ Kein Plan – Ausbau und Erweiterungen werden erst nach einer Vorlage oder einem Plan angeboten.</div>'}
-                ${bau ? `<details class="lwp-da-sec"${da.filter === 'bau' ? ' open' : ''}><summary>🔨 Als Nächstes baubar (${missing.length})</summary><ul class="lwp-da-list">${bau}</ul></details>` : ''}
+                ${bau ? section(`${da.filter === 'bau' ? 'dabf' : 'dab'}-${b.id}`, `🔨 Als Nächstes baubar (${missing.length})`, `<ul class="lwp-da-list">${bau}</ul>`, da.filter === 'bau', 'lwp-da-sec') : ''}
             </article>`;
         };
-        const html = [...groups].map(([cap, list]) => `<section class="lwp-tplgroup">
-            <h3 class="lwp-tplgroup-head">${esc(cap)}<span>${list.length} ${list.length === 1 ? 'Wache' : 'Wachen'}</span></h3>
-            <div class="lwp-tplgrid">${list.map(card).join('')}</div></section>`).join('');
+        // Zu, solange nichts gesucht/gefiltert wird (im Spiel war die Seite 13.000 px lang); Treffer stehen gleich offen da
+        const found = da.filter !== 'all' || !!da.q.trim();
+        const html = [...groups].map(([cap, list]) => {
+            const off = list.filter(({ b }) => b.enabled === false || (b.extensions || []).some((e) => e.available && e.enabled === false)).length;
+            const bau = list.filter((r) => r.missing.length || r.nextLevel).length;
+            return section(`${found ? 'daf' : 'da'}-${list[0].b.building_type}`, `${esc(cap)} <span class="lwp-sub">${list.length} ${list.length === 1 ? 'Wache' : 'Wachen'}${off ? ` · 🛑 ${off} mit etwas außer Dienst` : ''}${bau ? ` · 🔨 ${bau} baubar` : ''}</span>`,
+                `<div class="lwp-tplgrid">${list.map(card).join('')}</div>`, found || groups.size === 1);
+        }).join('');
         const all = (ov.buildings || []).length;
         const f = (id, label) => `<button class="btn btn-xs ${da.filter === id ? 'btn-danger' : 'btn-default'}" data-lwp-daf="${id}" aria-pressed="${da.filter === id}">${label}</button>`;
         return `<div class="lwp-scroll">
@@ -9214,12 +9305,13 @@ details.lwp-da-sec summary{cursor:pointer}
         }, 500);
     }
     // ---------------------------------------------------------------
-    // Eingebauter Katalog (Wachen, Fahrzeuge, Ausbildungen) – erzeugt von tools/katalog-holen.js
-    // Stand 2026-12-22: 30 Wachentypen, 193 Fahrzeugtypen, 5 Schulgruppen. Nicht von Hand ändern.
-    // Wird genutzt, wenn die LSSM-API fehlt oder Unsinn liefert; Online-Daten ergänzen ihn nur.
+    // Eingebauter Katalog (Wachen, Fahrzeuge, Ausbildungen) – erzeugt von tools/katalog-bauen.js, nicht von Hand ändern.
+    // Quelle: Seiten des Spiels, Stand 2026-12-25: 30 Wachentypen, 193 Fahrzeugtypen, 5 Schularten.
+    // 613 Einzelwerte (v. a. Preise schon gebauter Erweiterungen, Lehrgangsdauern, nicht vorhandene Wachentypen) stammen noch
+    // aus der LSSM-API (https://github.com/LSS-Manager/LSSM-V.4, CC BY-NC-SA 4.0); Liste: tools/katalog-luecken.json
     // ---------------------------------------------------------------
-    const CATALOG_BUILTIN_STAND = '2026-12-22';
-    const CATALOG_BUILTIN = {"buildings":{"0":{"caption":"Feuerwache","color":"#bb0000","coins":30,"credits":100000,"levelPrices":{"credits":[10000,50000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000],"coins":[10,15,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20,20]},"extensions":[{"caption":"Rettungsdienst","credits":100000,"coins":20,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":0,"unlocksVehicleTypes":[28,29,38,73,74,97]},{"caption":"Abrollbehälter-Stellplatz","credits":100000,"coins":20,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[47,48,49,54,62,71,77,78,108,116,117,119],"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,168,169,179,180]],"cannotDisable":true,"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Abrollbehälter-Stellplatz","credits":100000,"coins":20,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[47,48,49,54,62,71,77,78,108,116,117,119],"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,168,169,179,180]],"cannotDisable":true,"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Abrollbehälter-Stellplatz","credits":100000,"coins":20,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[47,48,49,54,62,71,77,78,108,116,117,119],"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,168,169,179,180]],"cannotDisable":true,"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Abrollbehälter-Stellplatz","credits":100000,"coins":20,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[47,48,49,54,62,71,77,78,108,116,117,119],"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,168,169,179,180]],"cannotDisable":true,"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Abrollbehälter-Stellplatz","credits":100000,"coins":20,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[47,48,49,54,62,71,77,78,108,116,117,119],"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,168,169,179,180]],"cannotDisable":true,"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Wasserrettung","credits":400000,"coins":25,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":0,"unlocksVehicleTypes":[64,63,70]},{"caption":"Abrollbehälter-Stellplatz","credits":100000,"coins":20,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[47,48,49,54,62,71,77,78,108,116,117,119],"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,168,169,179,180]],"cannotDisable":true,"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Flughafenfeuerwehr","credits":300000,"coins":25,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":0,"unlocksVehicleTypes":[75,76]},{"caption":"Großwache","credits":1000000,"coins":50,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":10,"cannotDisable":true},{"caption":"Abrollbehälter-Stellplatz","credits":100000,"coins":20,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[47,48,49,54,62,71,77,78,108,116,117,119],"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,168,169,179,180]],"cannotDisable":true},{"caption":"Abrollbehälter-Stellplatz","credits":100000,"coins":20,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[47,48,49,54,62,71,77,78,108,116,117,119],"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,168,169,179,180]],"cannotDisable":true},{"caption":"Abrollbehälter-Stellplatz","credits":100000,"coins":20,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[47,48,49,54,62,71,77,78,108,116,117,119],"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,168,169,179,180]],"cannotDisable":true},{"caption":"Werkfeuerwehr","credits":100000,"coins":20,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":0,"unlocksVehicleTypes":[83,84,85,86]},{"caption":"Netzersatzanlage 50","credits":100000,"coins":20,"duration":"5 Tage","isVehicleExtension":true,"givesParkingLots":0,"unlocksVehicleTypes":[111,179]},{"caption":"Netzersatzanlage 200","credits":200000,"coins":25,"duration":"7 Tage","requiredExtensions":[9],"isVehicleExtension":true,"givesParkingLots":2,"parkingLotReservations":[[113],[180]],"unlocksVehicleTypes":[113,180],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Großlüfter","credits":75000,"coins":15,"duration":"5 Tage","isVehicleExtension":true,"givesParkingLots":0,"unlocksVehicleTypes":[114,115,116]},{"caption":"Abrollbehälter-Stellplatz","credits":100000,"coins":20,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[47,48,49,54,62,71,77,78,108,116,117,119],"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,168,169,179,180]],"cannotDisable":true,"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Drohneneinheit","credits":150000,"coins":25,"duration":"5 Tage","isVehicleExtension":true,"givesParkingLots":1,"parkingLotReservations":[[126,128,129]],"unlocksVehicleTypes":[126,128,129]},{"caption":"Verpflegungsdienst","credits":200000,"coins":25,"duration":"5 Tage","isVehicleExtension":true,"givesParkingLots":2,"parkingLotReservations":[[138,139,140,141],[138,139,140,141]],"unlocksVehicleTypes":[138,139,140,141,142]},{"caption":"Anhänger-Stellplatz","credits":75000,"coins":15,"duration":"3 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[],"parkingLotReservations":[[70,111,115,141,143,168,186,191]],"cannotDisable":true,"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Anhänger-Stellplatz","credits":75000,"coins":15,"duration":"3 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[],"parkingLotReservations":[[70,111,115,141,143,168,186,191]],"cannotDisable":true,"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Anhänger-Stellplatz","credits":75000,"coins":15,"duration":"3 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[],"parkingLotReservations":[[70,111,115,141,143,168,186,191]],"cannotDisable":true,"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Anhänger-Stellplatz","credits":75000,"coins":15,"duration":"3 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[],"parkingLotReservations":[[70,111,115,141,143,168,186,191]],"cannotDisable":true,"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Anhänger-Stellplatz","credits":75000,"coins":15,"duration":"3 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[],"parkingLotReservations":[[70,111,115,141,143,168,186,191]],"cannotDisable":true,"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Bahnrettung","credits":150000,"coins":25,"duration":"5 Tage","isVehicleExtension":true,"givesParkingLots":1,"parkingLotReservations":[[162,163]],"unlocksVehicleTypes":[162,163,164]},{"caption":"Abrollbehälter-Stellplatz","credits":150000,"coins":20,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[47,48,49,54,62,71,77,78,108,116,117,119],"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,168,169,179,180]],"cannotDisable":true},{"caption":"Abrollbehälter-Stellplatz","credits":150000,"coins":20,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[47,48,49,54,62,71,77,78,108,116,117,119],"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,168,169,179,180]],"cannotDisable":true},{"caption":"Abrollbehälter-Stellplatz","credits":150000,"coins":20,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[47,48,49,54,62,71,77,78,108,116,117,119],"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,168,169,179,180]],"cannotDisable":true},{"caption":"Tierrettung","credits":100000,"coins":20,"duration":"3 Tage","isVehicleExtension":true,"givesParkingLots":1,"parkingLotReservations":[[11,104,105,106,107,108,185,186]],"unlocksVehicleTypes":[185,186]},{"caption":"Wald- und Vegetationsbrandbekämpfung","credits":200000,"coins":25,"duration":"5 Tage","isVehicleExtension":true,"givesParkingLots":4,"parkingLotReservations":[[187,188,189,190,191,192,11,104,105,106,107,46]],"unlocksVehicleTypes":[187,188,189,190,191,192]}],"storageUpgrades":{"initial_containers":{"caption":"Lagerraum","additionalStorage":40,"credits":25000,"coins":10,"duration":"5 Tage"},"additional_containers_1":{"caption":"Zusätzlicher Lagerraum","additionalStorage":30,"credits":50000,"coins":12,"duration":"3 Tage","requiredStorageUpgrades":["initial_containers"]},"additional_containers_2":{"caption":"Zusätzlicher Lagerraum","additionalStorage":30,"credits":50000,"coins":12,"duration":"3 Tage","requiredStorageUpgrades":["additional_containers_1"]},"additional_containers_3":{"caption":"Zusätzlicher Lagerraum","additionalStorage":30,"credits":100000,"coins":15,"duration":"3 Tage","requiredStorageUpgrades":["additional_containers_2"]},"additional_containers_4":{"caption":"Zusätzlicher Lagerraum","additionalStorage":30,"credits":100000,"coins":15,"duration":"3 Tage","requiredStorageUpgrades":["additional_containers_3"]},"additional_containers_5":{"caption":"Zusätzlicher Lagerraum","additionalStorage":30,"credits":100000,"coins":15,"duration":"3 Tage","requiredStorageUpgrades":["additional_containers_4"]},"additional_containers_6":{"caption":"Zusätzlicher Lagerraum","additionalStorage":30,"credits":100000,"coins":15,"duration":"3 Tage","requiredStorageUpgrades":["additional_containers_5"]},"additional_containers_7":{"caption":"Zusätzlicher Lagerraum","additionalStorage":30,"credits":100000,"coins":15,"duration":"3 Tage","requiredStorageUpgrades":["additional_containers_6"]},"additional_containers_8":{"caption":"Zusätzlicher Lagerraum","additionalStorage":30,"credits":100000,"coins":15,"duration":"3 Tage","requiredStorageUpgrades":["additional_containers_7"]}},"levelcost":["1. 10.000","2. 50.000","3.-19. 100.000"],"maxBuildings":"Keine Grenze","maxLevel":19,"special":"Ab der 24. Feuerwache steigen die Kosten für den Neubau einer Wache nach folgender Formel: <code>100.000+200.000*LOG<sub>2</sub>(Anzahl der vorhandenen Feuerwachen − 22)</code>. Der Coins-Preis bleibt konstant!","startPersonnel":10,"startParkingLots":1,"startVehicles":["LF 20","LF 10","LF 8/6","LF 20/16","LF 10/6","LF 16-TS","KLF","MLF","TSF-W","(LF-L => Baukosten 4.000 höher)","(HLF 20 und HLF 10 ab Dienstgrad \"Gruppenführer(in)\" => Baukosten 20.000 höher)"],"schoolingTypes":["Feuerwehr"],"schools":[1],"icon":"fire-flame-curved"},"1":{"caption":"Feuerwehrschule","color":"#992222","coins":50,"credits":500000,"levelPrices":{"credits":[],"coins":[]},"extensions":[{"caption":"Weiterer Klassenraum","credits":400000,"coins":40,"duration":"7 Tage","newClassrooms":1,"requiredExtensions":[],"cannotDisable":true},{"caption":"Weiterer Klassenraum","credits":400000,"coins":40,"duration":"7 Tage","newClassrooms":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Weiterer Klassenraum","credits":400000,"coins":40,"duration":"7 Tage","newClassrooms":1,"requiredExtensions":[1],"cannotDisable":true}],"levelcost":[],"maxBuildings":"Keine Grenze","maxLevel":0,"startClassrooms":1,"school":"Feuerwehr","special":"Finanzminister und Admins können Verbands-Feuerwehrschulen mit Hilfe von Credits aus der Verbandskasse (aus-)bauen. Lehrgangsmeister und Admins können Lehrgänge an Verbands-Feuerwehrschulen starten.","icon":"graduation-cap"},"2":{"caption":"Rettungswache","color":"#ffa500","coins":35,"credits":200000,"levelPrices":{"credits":[10000,50000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000],"coins":[10,15,20,20,20,20,20,20,20,20,20,20,20,20]},"extensions":[{"caption":"Großwache","credits":1000000,"coins":50,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":10,"cannotDisable":true}],"levelcost":["1. 10.000","2. 50.000","3.-14. 100.000"],"maxBuildings":"Keine Grenze","maxLevel":14,"special":"","startPersonnel":3,"startParkingLots":1,"startVehicles":["RTW"],"schoolingTypes":["Rettungsdienst"],"schools":[3],"icon":"house-medical"},"3":{"caption":"Rettungsschule","color":"#ddc722","coins":50,"credits":500000,"levelPrices":{"credits":[],"coins":[]},"extensions":[{"caption":"Weiterer Klassenraum","credits":400000,"coins":40,"duration":"7 Tage","newClassrooms":1,"requiredExtensions":[],"cannotDisable":true},{"caption":"Weiterer Klassenraum","credits":400000,"coins":40,"duration":"7 Tage","newClassrooms":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Weiterer Klassenraum","credits":400000,"coins":40,"duration":"7 Tage","newClassrooms":1,"requiredExtensions":[1],"cannotDisable":true}],"levelcost":[],"maxBuildings":"Keine Grenze","maxLevel":0,"special":"Finanzminister und Admins können Verbands-Rettungsschulen mit Hilfe von Credits aus der Verbandskasse (aus-)bauen. Lehrgangsmeister und Admins können Lehrgänge an Verbands-Rettungsschulen starten.","startClassrooms":1,"school":"Rettungsdienst","icon":"graduation-cap"},"4":{"caption":"Krankenhaus","color":"#bbe944","coins":25,"credits":200000,"levelPrices":{"credits":[19000,19000,19000,19000,19000,19000,19000,19000,19000,19000,19000,19000,19000,19000,19000,19000,19000,19000,19000,19000],"coins":[11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11]},"extensions":[{"caption":"Allgemeine Innere","credits":10000,"coins":10,"duration":"7 Tage","cannotDisable":true},{"caption":"Allgemeine Chirurgie","credits":10000,"coins":10,"duration":"7 Tage","cannotDisable":true},{"caption":"Gynäkologie","credits":70000,"coins":15,"duration":"7 Tage","requiredExtensions":[1],"cannotDisable":true},{"caption":"Urologie","credits":70000,"coins":15,"duration":"7 Tage","requiredExtensions":[1],"cannotDisable":true},{"caption":"Unfallchirurgie","credits":70000,"coins":15,"duration":"7 Tage","requiredExtensions":[1],"cannotDisable":true},{"caption":"Neurologie","credits":70000,"coins":15,"duration":"7 Tage","requiredExtensions":[0],"cannotDisable":true},{"caption":"Neurochirurgie","credits":70000,"coins":15,"duration":"7 Tage","requiredExtensions":[1],"cannotDisable":true},{"caption":"Kardiologie","credits":70000,"coins":15,"duration":"7 Tage","requiredExtensions":[0],"cannotDisable":true},{"caption":"Kardiochirurgie","credits":70000,"coins":15,"duration":"7 Tage","requiredExtensions":[1],"cannotDisable":true},{"caption":"Großkrankenhaus","credits":200000,"coins":50,"duration":"7 Tage","newBeds":10,"cannotDisable":true}],"levelcost":["1.-20. 19.000 Credits / 11 Coins"],"maxBuildings":"Keine Grenze","maxLevel":20,"special":"Finanzminister und Admins können Verbands-Krankenhäuser mit Hilfe von Credits aus der Verbandskasse (aus-)bauen.","startBeds":10,"icon":"hospital"},"5":{"caption":"Rettungshubschrauber-Station","color":"#e7ad2f","coins":50,"credits":1000000,"extensions":[{"caption":"Windenrettung","coins":15,"credits":200000,"duration":"3 Tage","isVehicleExtension":true,"unlocksVehicleTypes":[157]}],"storageUpgrades":{"initial_helicopter_equipment":{"caption":"Lagerraum für Rettungswinden","additionalStorage":40,"credits":25000,"coins":10,"duration":"5 Tage"}},"maxLevel":-1,"levelPrices":{"credits":[1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000],"coins":[50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50]},"levelcost":["jeweils 1.000.000 Credits / 50 Coins"],"maxBuildings":"siehe Besonderheiten","special":"Jede Ausbaustufe ist ein Landeplatz. Bis zum 125. Gebäude (aller Art) können insgesamt max. 4 Landeplätze gebaut werden. Danach wächst die Zahl alle 25 Gebäude um 1 (Beginnend beim 125.).","startPersonnel":0,"startParkingLots":1,"startVehicles":[],"schoolingTypes":["Rettungsdienst"],"schools":[3],"icon":"circle-h"},"6":{"caption":"Polizeiwache","color":"#007700","coins":35,"credits":100000,"levelPrices":{"credits":[10000,50000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000],"coins":[10,15,20,20,20,20,20,20,20,20,20,20,20,20]},"extensions":[{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Diensthundestaffel","credits":100000,"coins":10,"duration":"5 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[94],"parkingLotReservations":[[94]]},{"caption":"Kriminalpolizei","credits":100000,"coins":20,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":0,"unlocksVehicleTypes":[98]},{"caption":"Dienstgruppenleitung","credits":200000,"coins":25,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[103],"parkingLotReservations":[[103]]},{"caption":"Motorradstaffel","credits":75000,"coins":15,"duration":"2 Tage","isVehicleExtension":true,"givesParkingLots":2,"unlocksVehicleTypes":[95],"parkingLotReservations":[[95],[95]]},{"caption":"Großwache","credits":1000000,"coins":50,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":10,"cannotDisable":true},{"caption":"Großgewahrsam","credits":200000,"coins":50,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":1,"newCells":10,"cannotDisable":true,"unlocksVehicleTypes":[52],"parkingLotReservations":[[52]],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Autobahnpolizei","credits":75000,"coins":15,"duration":"2 Tage","isVehicleExtension":true,"givesParkingLots":2,"unlocksVehicleTypes":[184],"parkingLotReservations":[[184],[184]]}],"levelcost":["1. 10.000","2. 50.000","3.-14. 100.000"],"maxBuildings":"Keine Grenze","maxLevel":14,"special":"Ab der 24. Polizeiwache steigen die Kosten für den Neubau einer Wache nach folgender Formel: <code>100.000+200.000*LOG<sub>2</sub>(Anzahl der vorhandenen Polizeiwache − 22)</code>. Der Coins-Preis bleibt konstant!","startPersonnel":2,"startParkingLots":1,"startCells":0,"startVehicles":["FuStW"],"schoolingTypes":["Polizei"],"schools":[8],"icon":"building-shield"},"7":{"caption":"Leitstelle","color":"#24c3ae","coins":0,"credits":0,"levelPrices":{"credits":[],"coins":[]},"extensions":[],"levelcost":[],"maxBuildings":"Alle 10 Gebäude eine Leitstelle","maxLevel":0,"special":"Die Leitstelle ist die Verwaltungszentrale.","isDispatchCenter":true,"icon":"tower-broadcast"},"8":{"caption":"Polizeischule","color":"#225522","coins":50,"credits":500000,"levelPrices":{"credits":[],"coins":[]},"extensions":[{"caption":"Weiterer Klassenraum","credits":400000,"coins":40,"duration":"7 Tage","newClassrooms":1,"requiredExtensions":[],"cannotDisable":true},{"caption":"Weiterer Klassenraum","credits":400000,"coins":40,"duration":"7 Tage","newClassrooms":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Weiterer Klassenraum","credits":400000,"coins":40,"duration":"7 Tage","newClassrooms":1,"requiredExtensions":[1],"cannotDisable":true}],"levelcost":[],"maxBuildings":"Keine Grenze","maxLevel":0,"special":"Finanzminister und Admins können Verbands-Polizeischulen mit Hilfe von Credits aus der Verbandskasse (aus-)bauen. Lehrgangsmeister und Admins können Lehrgänge an Verbands-Polizeischulen starten.","startClassrooms":1,"school":"Polizei","icon":"graduation-cap"},"9":{"caption":"THW","color":"#000f76","coins":35,"credits":200000,"levelPrices":{"credits":[],"coins":[]},"extensions":[{"caption":"1. Technischer Zug: Fachgruppe Notversorgung/Notinstandsetzung","credits":25000,"coins":5,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":2,"unlocksVehicleTypes":[41,110],"parkingLotReservations":[[41],[110]],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"1. Technischer Zug: Zugtrupp","credits":25000,"coins":5,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[40],"parkingLotReservations":[[40]],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Fachgruppe Räumen","credits":25000,"coins":5,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":4,"unlocksVehicleTypes":[42,43,44,45],"parkingLotReservations":[[42],[43],[44],[45]],"requiredExtensions":[0,1],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Fachgruppe Wassergefahren","credits":500000,"coins":25,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":5,"unlocksVehicleTypes":[65,66,67,68,69],"parkingLotReservations":[[65],[66],[67],[68],[69]],"requiredExtensions":[0,1],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"2. Technischer Zug - Bergungsgruppe","credits":25000,"coins":5,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[39],"parkingLotReservations":[[39]],"requiredExtensions":[0,1],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"2. Technischer Zug: Fachgruppe Notversorgung/Notinstandsetzung","credits":25000,"coins":5,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":2,"unlocksVehicleTypes":[41,110],"parkingLotReservations":[[41],[110]],"requiredExtensions":[4],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"2. Technischer Zug: Zugtrupp","credits":25000,"coins":5,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[40],"parkingLotReservations":[[40]],"requiredExtensions":[4],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Fachgruppe Ortung","credits":450000,"coins":25,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":4,"unlocksVehicleTypes":[92,93],"parkingLotReservations":[[92],[92],[93],[93]],"giftsVehicles":[],"requiredExtensions":[0,1],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Fachgruppe Wasserschaden/Pumpen","credits":200000,"coins":25,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":4,"unlocksVehicleTypes":[100,101,102,123],"parkingLotReservations":[[123],[100],[101],[102]],"requiredExtensions":[0,1],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Fachgruppe Schwere Bergung","credits":200000,"coins":25,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[109],"parkingLotReservations":[[109]],"requiredExtensions":[0,1],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Fachgruppe Elektroversorgung","credits":200000,"coins":25,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":2,"unlocksVehicleTypes":[112,122],"parkingLotReservations":[[122],[112]],"requiredExtensions":[0,1],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Ortsverbands-Mannschaftstransportwagen","credits":50000,"coins":15,"duration":"3 Tage","isVehicleExtension":true,"givesParkingLots":2,"unlocksVehicleTypes":[124],"parkingLotReservations":[[124],[124]],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Trupp Unbemannte Luftfahrtsysteme","credits":50000,"coins":15,"duration":"5 Tage","isVehicleExtension":true,"givesParkingLots":1,"parkingLotReservations":[[125]],"unlocksVehicleTypes":[125],"requiredExtensions":[0,1],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Fachzug Führung und Kommunikation","credits":300000,"coins":25,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":5,"unlocksVehicleTypes":[144,145,146,147,148],"parkingLotReservations":[[144],[145],[146],[147],[148]],"requiredExtensions":[0,1],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Fachgruppe Logistik-Verpflegung","credits":50000,"coins":15,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":3,"unlocksVehicleTypes":[176,177,178],"parkingLotReservations":[[176],[177],[178]],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Fachgruppe Brückenbau","credits":50000,"coins":15,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":3,"unlocksVehicleTypes":[181,182,183],"parkingLotReservations":[[181],[182],[183]],"unlockedVehiclesOnReservedLotsOnly":true}],"levelcost":[],"maxBuildings":"Keine Grenze bekannt","maxLevel":0,"special":"Mit dem Bau eines THW-Ortsverbands bekommt man einen GKW und 9 Mitglieder geschenkt. Baukosten für weitere THW-Liegenschaften: 2. Ortsverband 300.000 Credits/ 35 Coins, 3. Ortsverband 358.496 Credits/ 35 Coins, 4. Ortsverband 432.193 Credits/ 35 Coins, 5. Ortsverband 458.496 Credits/ 35 Coins. Formel: <code>200.000+100.000*LOG<sub>2</sub>(Anzahl der vorhandenen Wachen + 1)</code>","startPersonnel":9,"startParkingLots":1,"startVehicles":["GKW"],"startParkingLotReservations":[[39]],"schoolingTypes":["THW"],"schools":[10],"icon":"gear"},"10":{"caption":"THW Bundesschule","color":"#222d54","coins":50,"credits":500000,"levelPrices":{"credits":[],"coins":[]},"extensions":[{"caption":"Weiterer Klassenraum","credits":400000,"coins":40,"duration":"7 Tage","newClassrooms":1,"requiredExtensions":[],"cannotDisable":true},{"caption":"Weiterer Klassenraum","credits":400000,"coins":40,"duration":"7 Tage","newClassrooms":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Weiterer Klassenraum","credits":400000,"coins":40,"duration":"7 Tage","newClassrooms":1,"requiredExtensions":[1],"cannotDisable":true}],"levelcost":[],"maxBuildings":"Keine Grenze","maxLevel":0,"special":"Finanzminister und Admins können Verbands-THW-Schulen mit Hilfe von Credits aus der Verbandskasse (aus-)bauen. Lehrgangsmeister und Admins können Lehrgänge an Verbands-THW-Schulen starten.","startClassrooms":1,"school":"THW","icon":"graduation-cap"},"11":{"caption":"Bereitschaftspolizei","color":"#227722","coins":50,"credits":500000,"levelPrices":{"credits":[],"coins":[]},"extensions":[{"caption":"2. Zug der 1. Hundertschaft","coins":5,"credits":25000,"duration":"3 Tage","isVehicleExtension":true,"givesParkingLots":4,"unlocksVehicleTypes":[35,50],"parkingLotReservations":[[35],[50],[50],[50]],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"3. Zug der 1. Hundertschaft","coins":5,"credits":25000,"duration":"3 Tage","isVehicleExtension":true,"givesParkingLots":5,"unlocksVehicleTypes":[35,50,51],"parkingLotReservations":[[35],[50],[50],[50],[51]],"requiredExtensions":[0],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Sonderfahrzeug: Gefangenenkraftwagen","coins":5,"credits":25000,"duration":"3 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[52],"parkingLotReservations":[[52]],"requiredExtensions":[1],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Technischer Zug: Wasserwerfer","coins":5,"credits":25000,"duration":"3 Tage","isVehicleExtension":true,"givesParkingLots":4,"unlocksVehicleTypes":[35,72],"parkingLotReservations":[[35],[72],[72],[72]],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"SEK: 1. Zug","coins":10,"credits":100000,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":5,"unlocksVehicleTypes":[51,79,80],"parkingLotReservations":[[51],[79],[79],[79],[80]],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"SEK: 2. Zug","coins":10,"credits":100000,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":5,"unlocksVehicleTypes":[51,79,80],"parkingLotReservations":[[51],[79],[79],[79],[80]],"requiredExtensions":[4],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"MEK: 1. Zug","coins":10,"credits":100000,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":5,"unlocksVehicleTypes":[51,81,82],"parkingLotReservations":[[51],[81],[81],[81],[82]],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"MEK: 2. Zug","coins":10,"credits":100000,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":5,"unlocksVehicleTypes":[51,81,82],"parkingLotReservations":[[51],[81],[81],[81],[82]],"requiredExtensions":[6],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Diensthundestaffel","credits":100000,"coins":10,"duration":"5 Tage","isVehicleExtension":true,"givesParkingLots":3,"unlocksVehicleTypes":[94],"parkingLotReservations":[[94],[94],[94]],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Reiterstaffel","credits":300000,"coins":25,"duration":"5 Tage","isVehicleExtension":true,"parkingLotReservations":[[134,135,136],[134,135,136],[134,135,136],[137],[137],[137]],"givesParkingLots":6},{"caption":"Sonderfahrzeug: Lautsprecherkraftwagen","credits":100000,"coins":10,"duration":"5 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[165],"parkingLotReservations":[[165]],"unlockedVehiclesOnReservedLotsOnly":true}],"levelcost":["Keine Ausbaustufen möglich"],"maxBuildings":"Keine Grenze","maxLevel":0,"special":"Mit dem Bau einer Bereitschaftspolizei bekommt man automatisch 4 Stellplätze für einen Zug (3 GruKw & 1 leBefKw) geschenkt. Die Wache generiert noch keine Einsätze. Um Einsätze zu erhalten muss man die erste Ausbaustufe bauen.","startPersonnel":0,"startParkingLots":4,"startParkingLotReservations":[[35],[50],[50],[50]],"startVehicles":[],"schoolingTypes":["Polizei"],"schools":[8],"icon":"shield-halved"},"12":{"caption":"Schnelleinsatzgruppe (SEG)","color":"#e05b00","coins":30,"credits":100000,"levelPrices":{"credits":[],"coins":[]},"extensions":[{"caption":"Führung","coins":5,"credits":25000,"duration":"3 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[59],"parkingLotReservations":[[59]],"unlockedVehiclesOnReservedLotsOnly":true,"cannotDisable":true},{"caption":"Sanitätsdienst","coins":5,"credits":25500,"duration":"3 Tage","isVehicleExtension":true,"givesParkingLots":4,"unlocksVehicleTypes":[28,58,60],"parkingLotReservations":[[28],[58],[58],[60]],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Wasserrettung","coins":25,"credits":500000,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":3,"unlocksVehicleTypes":[63,64,70],"parkingLotReservations":[[63,64,70],[63,64,70],[63,64,70]],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Rettungshundestaffel","coins":25,"credits":350000,"duration":"7 tage","isVehicleExtension":true,"givesParkingLots":2,"unlocksVehicleTypes":[91],"parkingLotReservations":[[91],[91]],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"SEG Drohne","credits":50000,"coins":15,"duration":"5 Tage","isVehicleExtension":true,"givesParkingLots":1,"parkingLotReservations":[[127]],"unlocksVehicleTypes":[127],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Betreuungs- und Verpflegungsdienst","credits":200000,"coins":25,"duration":"5 Tage","isVehicleExtension":true,"givesParkingLots":10,"parkingLotReservations":[[130,131,132,133],[130,131,132,133],[130,131,132,133],[130,131,132,133],[130,131,132,133],[130,131,132,133],[130,131,132,133],[133],[133],[133]],"unlocksVehicleTypes":[130,131,132,133],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Technik und Sicherheit","credits":200000,"coins":25,"duration":"5 Tage","isVehicleExtension":true,"givesParkingLots":6,"parkingLotReservations":[[171,172,173,174,175],[171,172,173,174,175],[171,172,173,174,175],[171,172,173,174,175],[171,172,173,174,175],[171,172,173,174,175]],"unlocksVehicleTypes":[171,172,173,174,175],"unlockedVehiclesOnReservedLotsOnly":true}],"levelcost":[],"maxBuildings":"Keine Grenze","maxLevel":0,"special":"SEGs können ab der 5. Rettungswache gebaut werden.","startPersonnel":0,"startParkingLots":1,"startVehicles":["KTW Typ B"],"startParkingLotReservations":[[58]],"schoolingTypes":["Rettungsdienst"],"schools":[3],"icon":"house-medical-flag"},"13":{"caption":"Polizeihubschrauberstation","color":"#148423","coins":50,"credits":1000000,"levelPrices":{"credits":[1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000],"coins":[50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50]},"extensions":[{"caption":"Außenlastbehälter","credits":200000,"coins":15,"duration":"3 Tage","isVehicleExtension":true,"givesParkingLots":1,"givesParkingLotsPerLevel":1,"unlocksVehicleTypes":[96],"parkingLotReservations":[[96]],"unlockedVehiclesOnReservedLotsOnly":true,"cannotDisable":true},{"caption":"Windenrettung","coins":15,"credits":200000,"duration":"3 Tage","isVehicleExtension":true,"unlocksVehicleTypes":[156]}],"storageUpgrades":{"initial_helicopter_equipment":{"caption":"Lagerraum für Rettungswinden","additionalStorage":40,"credits":25000,"coins":10,"duration":"5 Tage"}},"maxLevel":-1,"levelcost":["jeweils 1.000.000 Credits / 50 Coins"],"maxBuildings":"siehe Besonderheiten","special":"Jede Ausbaustufe ist ein Landeplatz. Bis zum 125. Gebäude (aller Art) können insgesamt max. 4 Landeplätze gebaut werden. Danach wächst die Zahl alle 25 Gebäude um 1 (Beginnend beim 125.).","startPersonnel":0,"startParkingLots":1,"startVehicles":[],"schoolingTypes":["Polizei"],"schools":[8],"icon":"helicopter"},"14":{"caption":"Bereitstellungsraum","color":"#c259b5","coins":0,"credits":0,"levelPrices":{"credits":[],"coins":[]},"extensions":[],"levelcost":[],"maxBuildings":1,"maxLevel":0,"special":"An einem Bereitstellungsraum kann man selbst beliebig viele der eigenen Fahrzeuge stationieren, Verbandsmitglieder können den Raum mitnutzen. Ein Bereitstellungsraum bleibt 24 Stunden bestehen, man kann ihn aber jederzeit wieder auf 24h zurücksetzen.","isStagingArea":true,"icon":"warehouse"},"15":{"caption":"Wasserrettung","color":"#7fffd4","coins":50,"credits":500000,"levelPrices":{"credits":[10000,50000,100000,100000,100000],"coins":[10,15,20,20,20]},"extensions":[],"levelcost":["1. 10.000","2. 50.000","3.-5. 100.000"],"maxBuildings":"Keine Grenze","maxLevel":5,"special":"Beim Bau bekommst du 10 Leute sowie ein GW-Wasserrettung geschenkt.","startPersonnel":6,"startParkingLots":1,"startVehicles":["GW-Wasserrettung"],"schoolingTypes":["Rettungsdienst"],"schools":[3],"icon":"person-swimming"},"16":{"caption":"Verbandszellen","color":"#00ff00","coins":-1,"credits":100000,"levelPrices":{"credits":[],"coins":[]},"extensions":[{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Großgewahrsam","credits":200000,"coins":50,"duration":"7 Tage","newCells":10,"cannotDisable":true}],"levelcost":[],"maxBuildings":"Keine Grenze","maxLevel":0,"special":"Dieses Gebäude kann nur von Admins und Finanzministern mit Credits aus der Verbandskasse gebaut und ausgebaut werden. Die gebauten Zellen stehen allen Verbandsmitgliedern zur Verfügung.","startCells":1,"icon":"border-all"},"17":{"caption":"Polizei-Sondereinheiten","color":"#1a7e23","coins":40,"credits":400000,"levelPrices":{"credits":[],"coins":[]},"extensions":[{"caption":"SEK: 1. Zug","coins":10,"credits":100000,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":5,"unlocksVehicleTypes":[51,79,80],"parkingLotReservations":[[51],[79],[79],[79],[80]],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"SEK: 2. Zug","coins":10,"credits":100000,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":5,"unlocksVehicleTypes":[51,79,80],"parkingLotReservations":[[51],[79],[79],[79],[80]],"unlockedVehiclesOnReservedLotsOnly":true,"requiredExtensions":[0]},{"caption":"MEK: 1. Zug","coins":10,"credits":100000,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":5,"unlocksVehicleTypes":[51,81,82],"parkingLotReservations":[[51],[81],[81],[81],[82]],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"MEK: 2. Zug","coins":10,"credits":100000,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":5,"unlocksVehicleTypes":[51,81,82],"parkingLotReservations":[[51],[81],[81],[81],[82]],"requiredExtensions":[2],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Diensthundestaffel","credits":100000,"coins":10,"duration":"5 Tage","isVehicleExtension":true,"givesParkingLots":3,"unlocksVehicleTypes":[94],"parkingLotReservations":[[94],[94],[94]],"unlockedVehiclesOnReservedLotsOnly":true}],"levelcost":["Keine Ausbaustufen möglich"],"maxBuildings":"Keine Grenze","maxLevel":0,"special":"","startPersonnel":0,"startParkingLots":0,"startVehicles":[],"schoolingTypes":["Polizei"],"schools":[8],"icon":"shield-halved"},"18":{"caption":"Feuerwache (Kleinwache)","color":"#aa1111","coins":25,"credits":50000,"levelPrices":{"credits":[10000,50000,100000,100000,100000],"coins":[10,15,20,20,20]},"extensions":[{"caption":"Rettungsdienst","credits":100000,"coins":20,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":0,"unlocksVehicleTypes":[28,29,38,73,74,97]},{"caption":"Abrollbehälter-Stellplatz","credits":100000,"coins":20,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[47,48,49,54,62,71,77,78,108,116,117,119],"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164]],"cannotDisable":true,"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Abrollbehälter-Stellplatz","credits":100000,"coins":20,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[47,48,49,54,62,71,77,78,108,116,117,119],"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164]],"cannotDisable":true,"unlockedVehiclesOnReservedLotsOnly":true},null,null,null,{"caption":"Wasserrettung","credits":400000,"coins":25,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":0,"unlocksVehicleTypes":[64,63,70]},null,{"caption":"Flughafenfeuerwehr","credits":300000,"coins":25,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":0,"unlocksVehicleTypes":[75,76]},null,null,null,null,{"caption":"Werkfeuerwehr","credits":100000,"coins":20,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":0,"unlocksVehicleTypes":[83,84,85,86]},{"caption":"Netzersatzanlage 50","credits":100000,"coins":20,"duration":"5 Tage","isVehicleExtension":true,"givesParkingLots":0,"unlocksVehicleTypes":[111]},null,{"caption":"Großlüfter","credits":75000,"coins":15,"duration":"5 Tage","isVehicleExtension":true,"givesParkingLots":0,"unlocksVehicleTypes":[114,115,116]},null,{"caption":"Drohneneinheit","credits":150000,"coins":25,"duration":"5 Tage","isVehicleExtension":true,"givesParkingLots":1,"parkingLotReservations":[[126,128]],"unlocksVehicleTypes":[126,128]},{"caption":"Verpflegungsdienst","credits":200000,"coins":25,"duration":"5 Tage","isVehicleExtension":true,"givesParkingLots":2,"parkingLotReservations":[[138,139,140,141],[138,139,140,141]],"unlocksVehicleTypes":[138,139,140,141,142]},{"caption":"Anhänger-Stellplatz","credits":75000,"coins":15,"duration":"3 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[],"parkingLotReservations":[[70,111,115,141,143,168,186,191]],"cannotDisable":true,"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Anhänger-Stellplatz","credits":75000,"coins":15,"duration":"3 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[],"parkingLotReservations":[[70,111,115,141,143,168,186,191]],"cannotDisable":true,"unlockedVehiclesOnReservedLotsOnly":true},null,null,null,{"caption":"Bahnrettung","credits":150000,"coins":25,"duration":"5 Tage","isVehicleExtension":true,"givesParkingLots":1,"parkingLotReservations":[[162,163]],"unlocksVehicleTypes":[162,163,164]},null,null,null,{"caption":"Tierrettung","credits":100000,"coins":20,"duration":"3 Tage","isVehicleExtension":true,"givesParkingLots":1,"parkingLotReservations":[[11,104,105,106,107,108,185,186]],"unlocksVehicleTypes":[185,186]},{"caption":"Wald- und Vegetationsbrandbekämpfung","credits":200000,"coins":25,"duration":"5 Tage","isVehicleExtension":true,"givesParkingLots":4,"parkingLotReservations":[[187,188,189,190,191,192,11,104,105,106,107,46]],"unlocksVehicleTypes":[187,188,189,190,191,192]}],"storageUpgrades":{"initial_containers":{"caption":"Lagerraum","additionalStorage":40,"credits":25000,"coins":10,"duration":"5 Tage"},"additional_containers_1":{"caption":"Zusätzlicher Lagerraum","additionalStorage":30,"credits":50000,"coins":12,"duration":"3 Tage","requiredStorageUpgrades":["initial_containers"]},"additional_containers_2":{"caption":"Zusätzlicher Lagerraum","additionalStorage":30,"credits":50000,"coins":12,"duration":"3 Tage","requiredStorageUpgrades":["additional_containers_1"]}},"levelcost":["1. 10.000","2. 50.000","3.-5. 100.000","Umbau zur normalen Wache: Differenz-Preis zur normalen Wache"],"maxBuildings":"Keine Grenze","maxLevel":5,"special":"Ab der 24. Feuerwache steigen die Kosten für den Neubau einer Wache nach folgender Formel: <code>(50.000+100.000*LOG<sub>2</sub>(Anzahl der vorhandenen Feuerwachen − 22)) / 2</code>. max. 1 Million Credits. Der Coins-Preis bleibt konstant!","startPersonnel":10,"startParkingLots":1,"startVehicles":["LF 20","LF 10","LF 8/6","LF 20/16","LF 10/6","LF 16-TS","KLF","MLF","TSF-W","(LF-L => Baukosten 4.000 höher)","(HLF 20 und HLF 10 ab Dienstgrad \"Gruppenführer(in)\" => Baukosten 15.000 höher)"],"schoolingTypes":["Feuerwehr"],"schools":[1],"icon":"fire-flame-curved"},"19":{"caption":"Polizeiwache (Kleinwache)","color":"#116611","coins":25,"credits":50000,"levelPrices":{"credits":[10000,50000,100000,100000,100000],"coins":[10,15,20,20,20]},"extensions":[{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},null,null,null,null,null,null,null,null,{"caption":"Diensthundestaffel","credits":100000,"coins":10,"duration":"5 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[94],"parkingLotReservations":[[94]]},{"caption":"Kriminalpolizei","credits":100000,"coins":20,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":0,"unlocksVehicleTypes":[98]},{"caption":"Dienstgruppenleitung","credits":200000,"coins":25,"duration":"7 Tage","isVehicleExtension":true,"givesParkingLots":1,"unlocksVehicleTypes":[103],"parkingLotReservations":[[103]]},{"caption":"Motorradstaffel","credits":75000,"coins":15,"duration":"2 Tage","isVehicleExtension":true,"givesParkingLots":2,"unlocksVehicleTypes":[95],"parkingLotReservations":[[95],[95]]},{"caption":"Autobahnpolizei","credits":75000,"coins":15,"duration":"2 Tage","isVehicleExtension":true,"givesParkingLots":2,"unlocksVehicleTypes":[184],"parkingLotReservations":[[184],[184]]}],"levelcost":["1. 10.000","2. 50.000","3.-5. 100.000","Umbau zur normalen Wache: Differenz-Preis zur normalen Wache"],"maxBuildings":"Keine Grenze","maxLevel":5,"special":"Ab der 24. Polizeiwache berechnen sich die Kosten für den Neubau einer Wache nach folgender Formel: <code>(50.000+100.000*LOG<sub>2</sub>(Anzahl der vorhandenen Polizeiwachen − 22)) / 2</code>. Der Coins-Preis bleibt konstant!","startPersonnel":2,"startParkingLots":1,"startCells":0,"startVehicles":["FuStW"],"schoolingTypes":["Polizei"],"schools":[8],"icon":"building-shield"},"20":{"caption":"Rettungswache (Kleinwache)","color":"#eeb611","coins":25,"credits":100000,"levelPrices":{"credits":[10000,50000,100000,100000,100000],"coins":[10,15,20,20,20]},"extensions":[],"levelcost":["1. 10.000","2. 50.000","3.-5. 100.000","Umbau zur normalen Wache: Differenz-Preis zur normalen Wache"],"maxBuildings":"Keine Grenze","maxLevel":5,"special":"","startPersonnel":3,"startParkingLots":1,"startVehicles":["RTW"],"schoolingTypes":["Rettungsdienst"],"schools":[3],"icon":"house-medical"},"21":{"caption":"Rettungshundestaffel","color":"#663300","coins":50,"credits":450000,"levelPrices":{"credits":[10000,50000,100000,100000,100000],"coins":[10,15,20,20,20]},"extensions":[],"levelcost":["1. 10.000","2. 50.000","3.-5. 100.000"],"maxBuildings":"Keine Grenze","maxLevel":5,"special":"","startPersonnel":10,"startParkingLots":2,"startVehicles":["Rettungshundefahrzeug"],"schoolingTypes":["Rettungsdienst"],"schools":[3],"icon":"paw"},"22":{"caption":"Großer Komplex","color":"#8B4513","coins":-1,"credits":-1,"levelPrices":{"credits":[],"coins":[]},"levelcost":["Zu Teuer"],"extensions":[],"maxBuildings":"Keine Grenze","maxLevel":5,"special":"ZU TEUER, KAUFT ES NICHT, BAUT ES NICHT AUS","startPersonnel":-1,"startParkingLots":0,"startVehicles":[""],"schoolingTypes":[],"schools":[],"icon":"poo"},"23":{"caption":"Kleiner Komplex","color":"#8B4513","coins":-1,"credits":-1,"levelPrices":{"credits":[],"coins":[]},"levelcost":["Zu Teuer"],"extensions":[],"maxBuildings":"Keine Grenze","maxLevel":5,"special":"ZU TEUER, KAUFT ES NICHT, BAUT ES NICHT AUS","startPersonnel":-1,"startParkingLots":0,"startVehicles":[""],"schoolingTypes":[],"schools":[],"icon":"poo"},"24":{"caption":"Reiterstaffel","color":"#227722","coins":50,"credits":300000,"levelPrices":{"credits":[],"coins":[]},"extensions":[{"caption":"Reiterstaffel","credits":300000,"coins":25,"duration":"5 Tage","isVehicleExtension":true,"parkingLotReservations":[[134,135,136],[134,135,136],[134,135,136],[137],[137],[137]],"givesParkingLots":6},{"caption":"Reiterstaffel","credits":300000,"coins":25,"duration":"5 Tage","isVehicleExtension":true,"parkingLotReservations":[[134,135,136],[134,135,136],[134,135,136],[137],[137],[137]],"givesParkingLots":6},{"caption":"Reiterstaffel","credits":300000,"coins":25,"duration":"5 Tage","isVehicleExtension":true,"parkingLotReservations":[[134,135,136],[134,135,136],[134,135,136],[137],[137],[137]],"givesParkingLots":6},{"caption":"Reiterstaffel","credits":300000,"coins":25,"duration":"5 Tage","isVehicleExtension":true,"parkingLotReservations":[[134,135,136],[134,135,136],[134,135,136],[137],[137],[137]],"givesParkingLots":6},{"caption":"Reiterstaffel","credits":300000,"coins":25,"duration":"5 Tage","isVehicleExtension":true,"parkingLotReservations":[[134,135,136],[134,135,136],[134,135,136],[137],[137],[137]],"givesParkingLots":6},{"caption":"Reiterstaffel","credits":300000,"coins":25,"duration":"5 Tage","isVehicleExtension":true,"parkingLotReservations":[[134,135,136],[134,135,136],[134,135,136],[137],[137],[137]],"givesParkingLots":6}],"levelcost":["Keine Ausbaustufen möglich"],"maxBuildings":"Keine Grenze","maxLevel":0,"special":"","startPersonnel":8,"startParkingLots":6,"startVehicles":[],"schoolingTypes":["Polizei"],"schools":[8],"icon":"horse"},"25":{"caption":"Bergrettungswache","color":"#e05b00","coins":35,"credits":100000,"levelPrices":{"credits":[10000,50000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000],"coins":[10,15,20,20,20,20,20,20,20,20,20,20,20,20]},"extensions":[{"caption":"Höhenrettung","coins":25,"credits":50000,"duration":"5 Tage","isVehicleExtension":true,"givesParkingLots":2,"unlocksVehicleTypes":[155,158],"parkingLotReservations":[[155,158],[155,158]],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Drohneneinheit","coins":25,"credits":75000,"duration":"5 Tage"},{"caption":"Rettungshundestaffel","coins":25,"credits":350000,"duration":"5 tage","isVehicleExtension":true,"givesParkingLots":2,"unlocksVehicleTypes":[153],"parkingLotReservations":[[153],[153]],"unlockedVehiclesOnReservedLotsOnly":true},{"caption":"Rettungsdienst","coins":20,"credits":100000,"duration":"7 Tage","isVehicleExtension":true,"unlocksVehicleTypes":[28,29,38,73,74,97]}],"levelcost":["1. 10.000","2. 50.000","3.-14. 100.000"],"maxBuildings":"Keine Grenze","maxLevel":14,"special":"Beim Bau bekommst du 10 Leute geschenkt. Wird ab der 10/11ten Wache teurer. Formel zum Berechnen: <code>count < 10 ? 100_000 : (100_000 + (100_000 * Math.log(count - 9, 5))).round</code>","startPersonnel":10,"startParkingLots":1,"startVehicles":[""],"startParkingLotReservations":[],"schoolingTypes":["Rettungsdienst"],"schools":[3],"icon":"house-medical-flag"},"26":{"caption":"Seenotrettungswache","color":"#ba8030","coins":35,"credits":100000,"levelPrices":{"credits":[10000,50000,100000,100000],"coins":[10,15,20,20]},"extensions":[],"levelcost":["1. 10.000","2. 50.000","3.-4. 100.000"],"maxBuildings":"Keine Grenze","maxLevel":4,"special":"Beim Bau bekommst du 2 Leute geschenkt. Wird ab der 10/11ten Wache teurer. Formel zum Berechnen: <code>count < 10 ? 100_000 : (100_000 + (100_000 * Math.log(count - 9, 5))).round</code>","startPersonnel":2,"startParkingLots":1,"startVehicles":[""],"schoolingTypes":["Wasserrettung"],"schools":[27],"icon":"person-swimming"},"27":{"caption":"Schule für Seefahrt und Seenotrettung","color":"#ba8030","coins":50,"credits":500000,"levelPrices":{"credits":[],"coins":[]},"extensions":[{"caption":"Weiterer Klassenraum","credits":400000,"coins":40,"duration":"7 Tage","newClassrooms":1,"requiredExtensions":[],"cannotDisable":true},{"caption":"Weiterer Klassenraum","credits":400000,"coins":40,"duration":"7 Tage","newClassrooms":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Weiterer Klassenraum","credits":400000,"coins":40,"duration":"7 Tage","newClassrooms":1,"requiredExtensions":[1],"cannotDisable":true}],"levelcost":[],"maxBuildings":"Keine Grenze","maxLevel":0,"startClassrooms":1,"school":"Wasserrettung","special":"Finanzminister und Admins können Verbands-Seenotschulen mit Hilfe von Credits aus der Verbandskasse (aus-)bauen. Lehrgangsmeister und Admins können Lehrgänge an Verbands-Seenotschulen starten.","icon":"graduation-cap"},"28":{"caption":"Hubschrauberstation (Seenotrettung)","color":"#ba8030","coins":50,"credits":1000000,"levelPrices":{"credits":[],"coins":[]},"extensions":[],"storageUpgrades":{},"levelcost":[""],"maxBuildings":"siehe Besonderheiten","maxLevel":0,"special":"Alle 5 Seenotrettungswachen, kann eine Hubschrauberstation (Seenotrettung) gebaut werden. 2 können direkt gebaut werden. Ab der 15ten die 3te und ab da Jede 5te Wache eine weitere","startPersonnel":1,"startParkingLots":1,"startVehicles":[],"schoolingTypes":["Wasserrettung"],"schools":[27],"icon":"helicopter"},"29":{"caption":"Autobahnpolizei","color":"#12a312","coins":40,"credits":400000,"levelPrices":{"credits":[10000,50000,100000,100000,100000,100000,100000,100000,100000],"coins":[10,15,20,20,20,20,20,20,20]},"extensions":[{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true},{"caption":"Zelle","credits":25000,"coins":5,"duration":"7 Tage","newCells":1,"requiredExtensions":[0],"cannotDisable":true}],"levelcost":["1. 10.000","2. 50.000","3.-9. 100.000"],"maxBuildings":"Keine Grenze","maxLevel":9,"special":"","startPersonnel":2,"startParkingLots":1,"startCells":0,"startVehicles":["FuStW (AP)"],"schoolingTypes":["Polizei"],"schools":[8],"icon":"building-shield"}},"vehicles":{"0":{"caption":"LF 20","color":"#cc0000","credits":5000,"coins":25,"staff":{"min":1,"max":9},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":2000,"pumpCapacity":2000,"pumpType":"fire","foamTank":150,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":9,"wtank":2000,"pumpcap":2000,"ftank":150,"schooling":null},"1":{"caption":"LF 10","color":"#bb0000","credits":5000,"coins":25,"staff":{"min":1,"max":9},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":1200,"pumpCapacity":1000,"pumpType":"fire","foamTank":150,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":9,"wtank":1200,"pumpcap":1000,"ftank":150,"schooling":null},"2":{"caption":"DLK 23","color":"#d92626","credits":10000,"coins":30,"staff":{"min":1,"max":3},"icon":"truck","possibleBuildings":[0,18],"special":"Kann ab 3 Feuerwachen angefordert werden.","minPersonnel":1,"maxPersonnel":3,"schooling":null},"3":{"caption":"ELW 1","color":"#d02525","credits":10000,"coins":25,"staff":{"min":1,"max":3},"icon":"car-side","possibleBuildings":[0,18],"special":"Kann ab 6 Feuerwachen angefordert werden.","minPersonnel":1,"maxPersonnel":3,"schooling":null},"4":{"caption":"RW","color":"#ad1f1f","credits":12180,"coins":25,"staff":{"min":1,"max":3},"icon":"truck","possibleBuildings":[0,18],"special":"Kann ab 4 Feuerwachen angefordert werden.","minPersonnel":1,"maxPersonnel":3,"schooling":null},"5":{"caption":"GW-A","color":"#9c1c1c","credits":11680,"coins":25,"staff":{"min":1,"max":3},"icon":"truck","possibleBuildings":[0,18],"special":"Kann ab 5 Feuerwachen angefordert werden.","minPersonnel":1,"maxPersonnel":3,"schooling":null},"6":{"caption":"LF 8/6","color":"#aa0000","credits":5000,"coins":25,"staff":{"min":1,"max":9},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":600,"pumpCapacity":800,"pumpType":"fire","foamTank":150,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":9,"wtank":600,"pumpcap":800,"ftank":150,"schooling":null},"7":{"caption":"LF 20/16","color":"#990000","credits":5000,"coins":25,"staff":{"min":1,"max":9},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":1600,"pumpCapacity":2000,"pumpType":"fire","foamTank":150,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":9,"wtank":1600,"pumpcap":2000,"ftank":150,"schooling":null},"8":{"caption":"LF 10/6","color":"#880000","credits":5000,"coins":25,"staff":{"min":1,"max":9},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":600,"pumpCapacity":1000,"pumpType":"fire","foamTank":150,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":9,"wtank":600,"pumpcap":1000,"ftank":150,"schooling":null},"9":{"caption":"LF 16-TS","color":"#770000","credits":5000,"coins":25,"staff":{"min":1,"max":9},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":0,"pumpCapacity":1600,"pumpType":"fire","foamTank":150,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":9,"wtank":0,"pumpcap":1600,"ftank":150,"schooling":null},"10":{"caption":"GW-Öl","color":"#8b1818","credits":12000,"coins":25,"staff":{"min":1,"max":3},"icon":"truck","possibleBuildings":[0,18],"special":"Kann ab 6 Feuerwachen angefordert werden.","minPersonnel":1,"maxPersonnel":3,"schooling":null},"11":{"caption":"GW-L2-Wasser","color":"#e61919","credits":17300,"coins":25,"staff":{"min":1,"max":3},"icon":"truck","possibleBuildings":[0,18],"waterBonus":25,"equipmentCapacity":10,"special":"Ein Schlauchwagen wird ab 7 Feuerwachen benötigt. Er gibt 25% Bonus auf die Wassermenge, die durch (H/T)LF vor Ort ist.","minPersonnel":1,"maxPersonnel":3,"schooling":null},"12":{"caption":"GW-Messtechnik","color":"#791515","credits":18300,"coins":25,"staff":{"min":1,"max":3,"training":{"Feuerwehr":{"gw_messtechnik":{"all":true}}}},"icon":"truck","possibleBuildings":[0,18],"special":"Kann ab 10 Feuerwachen angefordert werden.","minPersonnel":1,"maxPersonnel":3,"schooling":{"Feuerwehr":{"GW-Messtechnik Lehrgang":{"all":true}}}},"13":{"caption":"SW 1000","color":"#dc1818","credits":17300,"coins":25,"staff":{"min":1,"max":3},"icon":"truck","possibleBuildings":[0,18],"waterBonus":25,"special":"Ein Schlauchwagen wird ab 7 Feuerwachen benötigt. Er gibt 25% Bonus auf die Wassermenge, die durch (H/T)LF vor Ort ist.","minPersonnel":1,"maxPersonnel":3,"schooling":null},"14":{"caption":"SW 2000","color":"#ca1616","credits":17300,"coins":25,"staff":{"min":1,"max":6},"icon":"truck","possibleBuildings":[0,18],"waterBonus":25,"special":"Ein Schlauchwagen wird ab 7 Feuerwachen benötigt. Er gibt 25% Bonus auf die Wassermenge, die durch (H/T)LF vor Ort ist.","minPersonnel":1,"maxPersonnel":6,"schooling":null},"15":{"caption":"SW 2000-Tr","color":"#b81414","credits":17300,"coins":25,"staff":{"min":1,"max":3},"icon":"truck","possibleBuildings":[0,18],"waterBonus":25,"special":"Ein Schlauchwagen wird ab 7 Feuerwachen benötigt. Er gibt 25% Bonus auf die Wassermenge, die durch (H/T)LF vor Ort ist.","minPersonnel":1,"maxPersonnel":3,"schooling":null},"16":{"caption":"SW-Kats","color":"#a51212","credits":17300,"coins":25,"staff":{"min":1,"max":3},"icon":"truck","possibleBuildings":[0,18],"waterBonus":25,"special":"Ein Schlauchwagen wird ab 7 Feuerwachen benötigt. Er gibt 25% Bonus auf die Wassermenge, die durch (H/T)LF vor Ort ist.","minPersonnel":1,"maxPersonnel":3,"schooling":null},"17":{"caption":"TLF 2000","color":"#cc2222","credits":5000,"coins":25,"staff":{"min":1,"max":3},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":2000,"pumpCapacity":1000,"pumpType":"fire","foamTank":150,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":3,"wtank":2000,"pumpcap":1000,"ftank":150,"schooling":null},"18":{"caption":"TLF 3000","color":"#bb2222","credits":5000,"coins":25,"staff":{"min":1,"max":3},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":3000,"pumpCapacity":2000,"pumpType":"fire","foamTank":150,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":3,"wtank":3000,"pumpcap":2000,"ftank":150,"schooling":null},"19":{"caption":"TLF 8/8","color":"#aa2222","credits":5000,"coins":25,"staff":{"min":1,"max":3},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":800,"pumpCapacity":800,"pumpType":"fire","foamTank":150,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":3,"wtank":800,"pumpcap":800,"ftank":150,"schooling":null},"20":{"caption":"TLF 8/18","color":"#992222","credits":5000,"coins":25,"staff":{"min":1,"max":3},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":1800,"pumpCapacity":800,"pumpType":"fire","foamTank":150,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":3,"wtank":1800,"pumpcap":800,"ftank":150,"schooling":null},"21":{"caption":"TLF 16/24-Tr","color":"#882222","credits":5000,"coins":25,"staff":{"min":1,"max":3},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":2400,"pumpCapacity":1600,"pumpType":"fire","foamTank":150,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":3,"wtank":2400,"pumpcap":1600,"ftank":150,"schooling":null},"22":{"caption":"TLF 16/25","color":"#772222","credits":5000,"coins":25,"staff":{"min":1,"max":6},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":2400,"pumpCapacity":1600,"pumpType":"fire","foamTank":750,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":6,"wtank":2400,"pumpcap":1600,"ftank":750,"schooling":null},"23":{"caption":"TLF 16/45","color":"#662222","credits":5000,"coins":25,"staff":{"min":1,"max":3},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":4500,"pumpCapacity":1600,"pumpType":"fire","foamTank":750,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":3,"wtank":4500,"pumpcap":1600,"ftank":750,"schooling":null},"24":{"caption":"TLF 20/40","color":"#552222","credits":5000,"coins":25,"staff":{"min":1,"max":3},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":4000,"pumpCapacity":2000,"pumpType":"fire","foamTank":150,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":3,"wtank":4000,"pumpcap":2000,"ftank":150,"schooling":null},"25":{"caption":"TLF 20/40-SL","color":"#442222","credits":5000,"coins":25,"staff":{"min":1,"max":3},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":4000,"pumpCapacity":2000,"pumpType":"fire","foamTank":750,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":3,"wtank":4000,"pumpcap":2000,"ftank":750,"schooling":null},"26":{"caption":"TLF 16","color":"#332222","credits":5000,"coins":25,"staff":{"min":1,"max":3},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":1800,"pumpCapacity":1600,"pumpType":"fire","foamTank":150,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":3,"wtank":1800,"pumpcap":1600,"ftank":150,"schooling":null},"27":{"caption":"GW-Gefahrgut","color":"#681212","credits":19200,"coins":25,"staff":{"min":1,"max":3,"training":{"Feuerwehr":{"gw_gefahrgut":{"all":true}}}},"icon":"truck","possibleBuildings":[0,18],"special":"Wird ab 11 Feuerwachen benötigt.","minPersonnel":1,"maxPersonnel":3,"schooling":{"Feuerwehr":{"GW-Gefahrgut Lehrgang":{"all":true}}}},"28":{"caption":"RTW","color":"#f59f00","credits":5000,"coins":25,"staff":{"min":1,"max":2},"icon":"ambulance","possibleBuildings":[0,18,2,12,20,25],"minPersonnel":1,"maxPersonnel":2,"schooling":null},"29":{"caption":"NEF","color":"#e09200","credits":20000,"coins":25,"staff":{"min":1,"max":2,"training":{"Feuerwehr":{"notarzt":{"all":true}},"Rettungsdienst":{"notarzt":{"all":true}}}},"icon":"car-side","possibleBuildings":[0,18,2,20,25],"special":"Wird ab 3 Rettungswachen benötigt.","minPersonnel":1,"maxPersonnel":2,"schooling":{"Feuerwehr":{"Notarzt-Ausbildung":{"all":true}},"Rettungsdienst":{"Notarzt-Ausbildung":{"all":true}}}},"30":{"caption":"HLF 20","color":"#440000","credits":20000,"coins":25,"staff":{"min":1,"max":9},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":1600,"pumpCapacity":2000,"pumpType":"fire","foamTank":150,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":9,"wtank":1600,"pumpcap":2000,"ftank":150,"schooling":null},"31":{"caption":"RTH","color":"#ddaa3c","credits":300000,"coins":30,"staff":{"min":1,"max":2,"training":{"Rettungsdienst":{"notarzt":{"all":true}}}},"icon":"helicopter","equipmentCapacity":10,"possibleBuildings":[5],"minPersonnel":1,"maxPersonnel":2,"schooling":{"Rettungsdienst":{"Notarzt-Ausbildung":{"all":true}}}},"32":{"caption":"FuStW","color":"#005500","credits":5000,"coins":25,"staff":{"min":1,"max":2},"icon":"taxi","possibleBuildings":[6,19],"minPersonnel":1,"maxPersonnel":2,"schooling":null},"33":{"caption":"GW-Höhenrettung","color":"#570f0f","credits":19500,"coins":25,"staff":{"min":1,"max":9,"training":{"Feuerwehr":{"gw_hoehenrettung":{"all":true}}}},"icon":"truck","possibleBuildings":[0,18],"special":"Wird ab 12 Feuerwachen benötigt.","minPersonnel":1,"maxPersonnel":9,"schooling":{"Feuerwehr":{"Höhenrettung Lehrgang":{"all":true}}}},"34":{"caption":"ELW 2","color":"#bf2222","credits":25500,"coins":25,"staff":{"min":1,"max":6,"training":{"Feuerwehr":{"elw2":{"all":true}}}},"icon":"truck","possibleBuildings":[0,18],"special":"Wird ab 13 Feuerwachen benötigt.","minPersonnel":1,"maxPersonnel":6,"schooling":{"Feuerwehr":{"ELW 2 Lehrgang":{"all":true}}}},"35":{"caption":"leBefKw","color":"#288f28","credits":10000,"coins":25,"staff":{"min":1,"max":3,"training":{"Polizei":{"police_einsatzleiter":{"all":true}}}},"icon":"bus","possibleBuildings":[11],"minPersonnel":1,"maxPersonnel":3,"schooling":{"Polizei":{"Zugführer (leBefKw)":{"all":true}}}},"36":{"caption":"MTW","color":"#450c0c","credits":2500,"coins":12,"staff":{"min":1,"max":9},"icon":"shuttle-van","possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":9,"schooling":null},"37":{"caption":"TSF-W","color":"#4a0303","credits":5000,"coins":25,"staff":{"min":1,"max":6},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":500,"pumpCapacity":1000,"pumpType":"fire","foamTank":150,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":6,"wtank":500,"pumpcap":1000,"ftank":150,"schooling":null},"38":{"caption":"KTW","color":"#ffb61a","credits":5000,"coins":25,"staff":{"min":1,"max":2},"icon":"ambulance","possibleBuildings":[0,2,18,20,25],"minPersonnel":1,"maxPersonnel":2,"schooling":null},"39":{"caption":"GKW","color":"#00138f","credits":13000,"coins":25,"staff":{"min":1,"max":9},"icon":"truck-moving","possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":9,"schooling":null},"40":{"caption":"MTW-TZ","color":"#0016a3","credits":2500,"coins":12,"staff":{"min":1,"max":4,"training":{"THW":{"thw_zugtrupp":{"all":true}}}},"icon":"shuttle-van","possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":4,"schooling":{"THW":{"Zugtrupp":{"all":true}}}},"41":{"caption":"MzGW (FGr N)","color":"#0018b8","credits":15000,"coins":25,"staff":{"min":1,"max":9},"icon":"truck-moving","possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":9,"schooling":null},"42":{"caption":"LKW K 9","color":"#001bcc","credits":15000,"coins":25,"staff":{"min":1,"max":3,"training":{"THW":{"thw_raumen":{"all":true}}}},"icon":"truck-pickup","possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":3,"schooling":{"THW":{"Fachgruppe Räumen":{"all":true}}}},"43":{"caption":"BRmG R","color":"#001ee0","credits":15000,"coins":25,"staff":{"min":0,"max":0},"icon":"snowplow","possibleBuildings":[9],"special":"Muss vom \"LKW K 9\" zum Einsatz gezogen werden","isTrailer":true,"tractiveVehicles":[42],"minPersonnel":0,"maxPersonnel":0,"schooling":null},"44":{"caption":"Anh DLE","color":"#0021f5","credits":10000,"coins":20,"staff":{"min":0,"max":0},"icon":"trailer","possibleBuildings":[9],"special":"Muss von einem \"GKW\", \"MzGW (FGr N)\", \"MTW-TZ\" oder \"MLW 5\" zum Einsatz gezogen werden.","isTrailer":true,"tractiveVehicles":[39,40,41,45],"minPersonnel":0,"maxPersonnel":0,"schooling":null},"45":{"caption":"MLW 5","color":"#0a2bff","credits":2500,"coins":12,"staff":{"min":1,"max":6,"training":{"THW":{"thw_raumen":{"all":true}}}},"icon":"truck-moving","possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":6,"schooling":{"THW":{"Fachgruppe Räumen":{"all":true}}}},"46":{"caption":"WLF","color":"#f04242","credits":5000,"coins":12,"staff":{"min":1,"max":3,"training":{"Feuerwehr":{"wechsellader":{"all":true}}}},"icon":"truck-field","possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3,"schooling":{"Feuerwehr":{"Wechsellader Lehrgang":{"all":true}}}},"47":{"caption":"AB-Rüst","color":"#ad0e0e","credits":6000,"coins":12,"staff":{"min":0,"max":0},"icon":"square","possibleBuildings":[0,18],"isTrailer":true,"tractiveVehicles":[46],"minPersonnel":0,"maxPersonnel":0,"schooling":null},"48":{"caption":"AB-Atemschutz","color":"#9c0b0b","credits":6000,"coins":12,"staff":{"min":0,"max":0},"icon":"square","possibleBuildings":[0,18],"isTrailer":true,"tractiveVehicles":[46],"minPersonnel":0,"maxPersonnel":0,"schooling":null},"49":{"caption":"AB-Öl","color":"#8b0707","credits":6000,"coins":12,"staff":{"min":0,"max":0},"icon":"square","possibleBuildings":[0,18],"isTrailer":true,"tractiveVehicles":[46],"minPersonnel":0,"maxPersonnel":0,"schooling":null},"50":{"caption":"GruKw","color":"#2d9f29","credits":10000,"coins":25,"staff":{"min":1,"max":9},"icon":"bus","possibleBuildings":[11],"minPersonnel":1,"maxPersonnel":9,"schooling":null},"51":{"caption":"FüKW (Polizei)","color":"#31af31","credits":17500,"coins":25,"staff":{"min":1,"max":3,"training":{"Polizei":{"police_fukw":{"all":true}}}},"icon":"car-side","possibleBuildings":[11,17],"minPersonnel":1,"maxPersonnel":3,"schooling":{"Polizei":{"Hundertschaftsführer (FüKw)":{"all":true}}}},"52":{"caption":"GefKw","color":"#36bf36","credits":13000,"coins":25,"staff":{"min":1,"max":2},"icon":"bus-alt","possibleBuildings":[6,11],"minPersonnel":1,"maxPersonnel":2,"schooling":null},"53":{"caption":"Dekon-P","color":"#450909","credits":23100,"coins":25,"staff":{"min":1,"max":6,"trainingAtScene":6,"training":{"Feuerwehr":{"dekon_p":{"min":0}}}},"icon":"truck","possibleBuildings":[0,18],"special":"Pro Dekon-P müssen 6 Personen mit Dekon-P-Ausbildung vor Ort sein. Wird ab 14 Feuerwachen benötigt.","minPersonnel":1,"maxPersonnel":6,"schooling":{"Feuerwehr":{"Dekon-P Lehrgang":{"min":0}}}},"54":{"caption":"AB-Dekon-P","color":"#450707","credits":6000,"coins":12,"staff":{"min":0,"max":0,"trainingAtScene":6,"training":{"Feuerwehr":{"dekon_p":{"all":true}}}},"icon":"square","possibleBuildings":[0,18],"isTrailer":true,"tractiveVehicles":[46],"minPersonnel":0,"maxPersonnel":0,"schooling":{"Feuerwehr":{"Dekon-P Lehrgang":{"all":true}}}},"55":{"caption":"KdoW-LNA","color":"#805c0f","credits":20000,"coins":25,"staff":{"min":1,"max":1,"training":{"Rettungsdienst":{"lna":{"all":true}}}},"icon":"car-side","possibleBuildings":[2,20],"special":"Wird ab 5 Rettungswachen benötigt.","minPersonnel":1,"maxPersonnel":1,"schooling":{"Rettungsdienst":{"LNA-Ausbildung":{"all":true}}}},"56":{"caption":"KdoW-OrgL","color":"#926911","credits":20000,"coins":25,"staff":{"min":1,"max":1,"training":{"Rettungsdienst":{"orgl":{"all":true}}}},"icon":"car-side","possibleBuildings":[2,20],"special":"Wird ab 10 Rettungswachen benötigt.","minPersonnel":1,"maxPersonnel":1,"schooling":{"Rettungsdienst":{"OrgL-Ausbildung":{"all":true}}}},"57":{"caption":"FwK","color":"#230606","credits":30000,"coins":25,"staff":{"min":1,"max":2,"training":{"Feuerwehr":{"fwk":{"all":true}}}},"icon":"truck","possibleBuildings":[0,18],"special":"Wird ab 14 Feuerwachen benötigt. Kann durch den Mobilkran des THW ersetzt werden","minPersonnel":1,"maxPersonnel":2,"schooling":{"Feuerwehr":{"Feuerwehrkran Lehrgang":{"all":true}}}},"58":{"caption":"KTW Typ B","color":"#cc5200","credits":5000,"coins":25,"staff":{"min":1,"max":2},"icon":"ambulance","possibleBuildings":[12],"special":"Kann, wenn ein GW-San vor Ort ist, behandelte Patienten vom Einsatzort abtransportieren. Ein Transport mit Notarztbegleitung durch ein NEF ist auch möglich.","minPersonnel":1,"maxPersonnel":2,"schooling":null},"59":{"caption":"ELW 1 (SEG)","color":"#a34100","credits":5000,"coins":25,"staff":{"min":1,"max":2,"training":{"Rettungsdienst":{"seg_elw":{"all":true}}}},"icon":"car-side","possibleBuildings":[12],"special":"Kann automatisch eingehende Sprechwünsche der eigenen Rettungsmittel bearbeiten und ihnen im Transportfall ein geeignetes Krankenhaus zuweisen. Die automatische Zuweisungsfunktion kann in dessen Einstellungen verändert werden.","minPersonnel":1,"maxPersonnel":2,"schooling":{"Rettungsdienst":{"SEG - Einsatzleitung":{"all":true}}}},"60":{"caption":"GW-San","color":"#8f3900","credits":10000,"coins":25,"staff":{"min":6,"max":6,"training":{"Rettungsdienst":{"seg_gw_san":{"all":true}}}},"icon":"truck","possibleBuildings":[12],"special":"Pro GW-San können 5 KTW Typ B wie ein RTW arbeiten. Er behandelt die Patienten zwar größtenteils, aber für die letzten paar Prozente braucht man dann einen RTW, KTW Typ B oder ähnliches.","minPersonnel":6,"maxPersonnel":6,"schooling":{"Rettungsdienst":{"SEG - GW-San":{"all":true}}}},"61":{"caption":"Polizeihubschrauber","color":"#14743f","credits":300000,"coins":30,"staff":{"min":1,"max":3,"training":{"Polizei":{"polizeihubschrauber":{"all":true}}}},"icon":"helicopter","equipmentCapacity":10,"possibleBuildings":[13],"minPersonnel":1,"maxPersonnel":3,"schooling":{"Polizei":{"Polizeihubschrauber":{"all":true}}}},"62":{"caption":"AB-Schlauch","color":"#e60808","credits":6000,"coins":12,"staff":{"min":0,"max":0},"icon":"square","possibleBuildings":[0,18],"waterBonus":25,"isTrailer":true,"tractiveVehicles":[46],"minPersonnel":0,"maxPersonnel":0,"schooling":null},"63":{"caption":"GW-Taucher","color":"#88ecc4","credits":10000,"coins":25,"staff":{"min":2,"max":2,"training":{"Feuerwehr":{"gw_taucher":{"all":true}},"Rettungsdienst":{"gw_taucher":{"all":true}}}},"icon":"truck","possibleBuildings":[0,12,15,18],"minPersonnel":2,"maxPersonnel":2,"schooling":{"Feuerwehr":{"GW-Taucher Lehrgang":{"all":true}},"Rettungsdienst":{"GW-Taucher Lehrgang":{"all":true}}}},"64":{"caption":"GW-Wasserrettung","color":"#91dab5","credits":10000,"coins":25,"staff":{"min":1,"max":6,"training":{"Feuerwehr":{"gw_wasserrettung":{"all":true}},"Rettungsdienst":{"gw_wasserrettung":{"all":true}}}},"icon":"truck","possibleBuildings":[0,12,15,18],"minPersonnel":1,"maxPersonnel":6,"schooling":{"Feuerwehr":{"GW-Wasserrettung Lehrgang":{"all":true}},"Rettungsdienst":{"GW-Wasserrettung Lehrgang":{"all":true}}}},"65":{"caption":"LKW 7 Lkr 19 tm","color":"#123183","credits":15000,"coins":25,"staff":{"min":1,"max":2},"icon":"truck-pickup","possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":2,"schooling":null},"66":{"caption":"Anh MzB","color":"#1b428a","credits":6000,"coins":12,"staff":{"min":0,"max":0,"trainingAtScene":4,"training":{"THW":{"gw_wasserrettung":{"all":true}}}},"icon":"trailer","possibleBuildings":[9],"isTrailer":true,"tractiveVehicles":[65],"special":"Muss von einem \"LKW 7 Lkr 19 tm\" zum Einsatz gezogen werden. Pro gefordertem Boot müssen mind. 4 Personen mit der Ausbildung \"GW-Wasserrettung\" oder \"Wassergefahren\" vor Ort sein!","minPersonnel":0,"maxPersonnel":0,"schooling":{"THW":{"Fachgruppe Wassergefahren":{"all":true}}}},"67":{"caption":"Anh SchlB","color":"#245390","credits":6000,"coins":12,"staff":{"min":0,"max":0,"trainingAtScene":4,"training":{"THW":{"gw_wasserrettung":{"all":true}}}},"icon":"trailer","possibleBuildings":[9],"isTrailer":true,"tractiveVehicles":[65],"special":"Muss von einem \"LKW 7 Lkr 19 tm\" zum Einsatz gezogen werden. Pro gefordertem Boot müssen mind. 4 Personen mit der Ausbildung \"GW-Wasserrettung\" oder \"Wassergefahren\" vor Ort sein!","minPersonnel":0,"maxPersonnel":0,"schooling":{"THW":{"Fachgruppe Wassergefahren":{"all":true}}}},"68":{"caption":"Anh MzAB","color":"#296497","credits":6000,"coins":12,"staff":{"min":0,"max":0,"trainingAtScene":4,"training":{"THW":{"gw_wasserrettung":{"all":true}}}},"icon":"trailer","possibleBuildings":[9],"isTrailer":true,"tractiveVehicles":[65],"special":"Muss von einem \"LKW 7 Lkr 19 tm\" zum Einsatz gezogen werden. Pro gefordertem Boot müssen mind. 4 Personen mit der Ausbildung \"GW-Wasserrettung\" oder \"Wassergefahren\" vor Ort sein!","minPersonnel":0,"maxPersonnel":0,"schooling":{"THW":{"Fachgruppe Wassergefahren":{"all":true}}}},"69":{"caption":"Tauchkraftwagen","color":"#36759e","credits":10000,"coins":25,"staff":{"min":1,"max":2,"training":{"THW":{"gw_taucher":{"all":true}}}},"icon":"truck","possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":2,"schooling":{"THW":{"Fachgruppe Bergungstaucher":{"all":true}}}},"70":{"caption":"MZB","color":"#9ac8a6","credits":6000,"coins":12,"staff":{"min":0,"max":0,"trainingAtScene":4,"training":{"Feuerwehr":{"gw_wasserrettung":{"all":true}},"Rettungsdienst":{"gw_wasserrettung":{"all":true}}}},"icon":"trailer","possibleBuildings":[0,12,15,18],"isTrailer":true,"tractiveVehicles":[63,64],"special":"Muss von einem \"GW-Wasserrettung\" oder einem \"GW-Taucher\" zum Einsatz gezogen werden. Pro gefordertem Boot müssen mind. 4 Personen mit der Ausbildung \"GW-Wasserrettung\" oder \"Wassergefahren\" vor Ort sein!","minPersonnel":0,"maxPersonnel":0,"schooling":{"Feuerwehr":{"GW-Wasserrettung Lehrgang":{"all":true}},"Rettungsdienst":{"GW-Wasserrettung Lehrgang":{"all":true}}}},"71":{"caption":"AB-MZB","color":"#bf7f6a","credits":6000,"coins":12,"staff":{"min":0,"max":0,"trainingAtScene":4,"training":{"Feuerwehr":{"gw_wasserrettung":{"all":true}},"Rettungsdienst":{"gw_wasserrettung":{"all":true}}}},"icon":"square","possibleBuildings":[0,18],"isTrailer":true,"tractiveVehicles":[46],"special":"Pro gefordertem Boot müssen mind. 4 Personen mit der Ausbildung \"GW-Wasserrettung\" oder \"Wassergefahren\" vor Ort sein!","minPersonnel":0,"maxPersonnel":0,"schooling":{"Feuerwehr":{"GW-Wasserrettung Lehrgang":{"all":true}},"Rettungsdienst":{"GW-Wasserrettung Lehrgang":{"all":true}}}},"72":{"caption":"WaWe 10","color":"#36b15d","credits":32000,"coins":25,"staff":{"min":5,"max":5,"training":{"Polizei":{"police_wasserwerfer":{"all":true}}}},"icon":"bus-alt","possibleBuildings":[11],"minPersonnel":5,"maxPersonnel":5,"schooling":{"Polizei":{"Wasserwerfer":{"all":true}}}},"73":{"caption":"GRTW","color":"#cc8500","credits":25000,"coins":25,"staff":{"min":6,"max":6,"training":{"Feuerwehr":{"notarzt":{"min":1}},"Rettungsdienst":{"notarzt":{"min":1}}}},"icon":"ambulance","possibleBuildings":[0,2,18,20,25],"special":"Der GRTW kann in zwei verschiedenen Modi alarmiert werden:<br>1. Für leichtverletzte Personen, die keinen Notarzt benötigen. Dann können in dem GRTW 7 Patienten gleichzeitig behandelt und abtransportiert werden. Es wird kein Notarzt zum Ausrücken benötigt.<br>2. Für schwerverletzte Personen, die einen Notarzt benötigen. Dann können in dem GRTW 3 Patienten gleichzeitig behandelt werden. Es wird mind. 1 Notarzt zum Ausrücken benötigt.<br>Pro 20 Rettungswachen (bzw. 15 Rettungswachen mit Premium-Account) kann ein GRTW gekauft werden.","minPersonnel":6,"maxPersonnel":6,"schooling":{"Feuerwehr":{"Notarzt-Ausbildung":{"min":1}},"Rettungsdienst":{"Notarzt-Ausbildung":{"min":1}}}},"74":{"caption":"NAW","color":"#b87700","credits":25000,"coins":25,"staff":{"min":3,"max":3,"training":{"Feuerwehr":{"notarzt":{"min":1}},"Rettungsdienst":{"notarzt":{"min":1}}}},"icon":"ambulance","possibleBuildings":[0,2,18,20,25],"special":"Insgesamt so viele NAW kaufbar wie Rettungswachen (und auf einsatzbereit gestellte Rettungsdienst-Erweiterungen) vorhanden. Alle auch auf einer Wache platzierbar.","minPersonnel":3,"maxPersonnel":3,"schooling":{"Feuerwehr":{"Notarzt-Ausbildung":{"min":1}},"Rettungsdienst":{"Notarzt-Ausbildung":{"min":1}}}},"75":{"caption":"FLF","color":"#7a534a","credits":80000,"coins":25,"staff":{"min":2,"max":3,"training":{"Feuerwehr":{"arff":{"all":true}}}},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":12000,"foamTank":1500,"canBeRefit":true,"minPersonnel":2,"maxPersonnel":3,"wtank":12000,"ftank":1500,"schooling":{"Feuerwehr":{"Flugfeldlöschfahrzeug-Ausbildung":{"all":true}}}},"76":{"caption":"Rettungstreppe","color":"#6f6157","credits":20000,"coins":25,"staff":{"min":2,"max":2,"training":{"Feuerwehr":{"rettungstreppe":{"all":true}}}},"icon":"truck","possibleBuildings":[0,18],"minPersonnel":2,"maxPersonnel":2,"schooling":{"Feuerwehr":{"Rettungstreppen-Ausbildung":{"all":true}}}},"77":{"caption":"AB-Gefahrgut","color":"#680101","credits":6000,"coins":12,"staff":{"min":0,"max":0,"trainingAtScene":1,"training":{"Feuerwehr":{"gw_gefahrgut":{"all":true}}}},"icon":"square","possibleBuildings":[0,18],"isTrailer":true,"tractiveVehicles":[46],"minPersonnel":0,"maxPersonnel":0,"schooling":{"Feuerwehr":{"GW-Gefahrgut Lehrgang":{"all":true}}}},"78":{"caption":"AB-Einsatzleitung","color":"#bf1111","credits":6000,"coins":12,"staff":{"min":0,"max":0,"trainingAtScene":1,"training":{"Feuerwehr":{"elw2":{"all":true}}}},"icon":"square","possibleBuildings":[0,18],"isTrailer":true,"tractiveVehicles":[46],"minPersonnel":0,"maxPersonnel":0,"schooling":{"Feuerwehr":{"ELW 2 Lehrgang":{"all":true}}}},"79":{"caption":"SEK - ZF","color":"#217d1a","credits":10000,"coins":25,"staff":{"min":3,"max":4,"training":{"Polizei":{"police_sek":{"all":true}}}},"icon":"shuttle-van","possibleBuildings":[11,17],"minPersonnel":3,"maxPersonnel":4,"schooling":{"Polizei":{"SEK":{"all":true}}}},"80":{"caption":"SEK - MTF","color":"#1a7d1b","credits":10000,"coins":25,"staff":{"min":9,"max":9,"training":{"Polizei":{"police_sek":{"all":true}}}},"icon":"bus","possibleBuildings":[11,17],"minPersonnel":9,"maxPersonnel":9,"schooling":{"Polizei":{"SEK":{"all":true}}}},"81":{"caption":"MEK - ZF","color":"#1a7d22","credits":10000,"coins":25,"staff":{"min":3,"max":4,"training":{"Polizei":{"police_mek":{"all":true}}}},"icon":"shuttle-van","possibleBuildings":[11,17],"minPersonnel":3,"maxPersonnel":4,"schooling":{"Polizei":{"MEK":{"all":true}}}},"82":{"caption":"MEK - MTF","color":"#1a7d2a","credits":10000,"coins":25,"staff":{"min":9,"max":9,"training":{"Polizei":{"police_mek":{"all":true}}}},"icon":"bus","possibleBuildings":[11,17],"minPersonnel":9,"maxPersonnel":9,"schooling":{"Polizei":{"MEK":{"all":true}}}},"83":{"caption":"GW-Werkfeuerwehr","color":"#99222b","credits":15000,"coins":30,"staff":{"min":1,"max":9,"training":{"Feuerwehr":{"werkfeuerwehr":{"all":true}}}},"icon":"truck","possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":9,"schooling":{"Feuerwehr":{"Werkfeuerwehr-Ausbildung":{"all":true}}}},"84":{"caption":"ULF mit Löscharm","color":"#992234","credits":20000,"coins":25,"staff":{"min":1,"max":3,"training":{"Feuerwehr":{"werkfeuerwehr":{"all":true}}}},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":5000,"foamTank":3000,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":3,"wtank":5000,"ftank":3000,"schooling":{"Feuerwehr":{"Werkfeuerwehr-Ausbildung":{"all":true}}}},"85":{"caption":"TM 50","color":"#992b22","credits":20000,"coins":30,"staff":{"min":1,"max":3,"training":{"Feuerwehr":{"werkfeuerwehr":{"all":true}}}},"icon":"truck","possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3,"schooling":{"Feuerwehr":{"Werkfeuerwehr-Ausbildung":{"all":true}}}},"86":{"caption":"Turbolöscher","color":"#993422","credits":12500,"coins":30,"staff":{"min":1,"max":3,"training":{"Feuerwehr":{"werkfeuerwehr":{"all":true}}}},"icon":"truck","possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3,"schooling":{"Feuerwehr":{"Werkfeuerwehr-Ausbildung":{"all":true}}}},"87":{"caption":"TLF 4000","color":"#dd2222","credits":5000,"coins":25,"staff":{"min":1,"max":3},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":4000,"pumpCapacity":2000,"pumpType":"fire","foamTank":500,"minPersonnel":1,"maxPersonnel":3,"wtank":4000,"pumpcap":2000,"ftank":500,"schooling":null},"88":{"caption":"KLF","color":"#660000","credits":5000,"coins":25,"staff":{"min":1,"max":6},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":500,"pumpCapacity":1000,"pumpType":"fire","foamTank":150,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":6,"wtank":500,"pumpcap":1000,"ftank":150,"schooling":null},"89":{"caption":"MLF","color":"#550000","credits":5000,"coins":25,"staff":{"min":1,"max":6},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":1000,"pumpCapacity":1000,"pumpType":"fire","foamTank":150,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":6,"wtank":1000,"pumpcap":1000,"ftank":150,"schooling":null},"90":{"caption":"HLF 10","color":"#330000","credits":20000,"coins":25,"staff":{"min":1,"max":9},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":1000,"pumpCapacity":1000,"pumpType":"fire","foamTank":150,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":9,"wtank":1000,"pumpcap":1000,"ftank":150,"schooling":null},"91":{"caption":"Rettungshundefahrzeug","color":"#864708","credits":25000,"coins":25,"staff":{"min":4,"max":5,"training":{"Rettungsdienst":{"seg_rescue_dogs":{"all":true}}}},"icon":"paw","possibleBuildings":[12,21],"special":"Am Einsatzort sind ein \"Rettungshundefahrzeug\" und ein \"Anh Hund\" vom THW gleichwertig!","minPersonnel":4,"maxPersonnel":5,"schooling":{"Rettungsdienst":{"Rettungshundeführer":{"all":true}}}},"92":{"caption":"Anh Hund","color":"#131f6e","credits":6000,"coins":12,"staff":{"min":0,"max":0,"training":{"THW":{"thw_rescue_dogs":{"all":true}}}},"icon":"paw","possibleBuildings":[9],"isTrailer":true,"tractiveVehicles":[93],"special":"Muss von einem \"MTW-O\" an den Einsatzort gezogen werden. Am Einsatzort sind ein \"Anh Hund\" und ein \"Rettungshundefahrzeug\" vom Rettungsdienst gleichwertig!","minPersonnel":0,"maxPersonnel":0,"schooling":{"THW":{"Fachgruppe Rettungshundeführer":{"all":true}}}},"93":{"caption":"MTW-O","color":"#14165e","credits":19000,"coins":13,"staff":{"min":4,"max":5},"icon":"paw","possibleBuildings":[9],"minPersonnel":4,"maxPersonnel":5,"schooling":null},"94":{"caption":"DHuFüKW","color":"#339900","credits":15000,"coins":10,"staff":{"min":1,"max":2,"training":{"Polizei":{"k9":{"all":true}}}},"icon":"paw","possibleBuildings":[6,11,17,19],"minPersonnel":1,"maxPersonnel":2,"schooling":{"Polizei":{"Hundeführer (Schutzhund)":{"all":true}}}},"95":{"caption":"Polizeimotorrad","color":"#004400","credits":3000,"coins":10,"staff":{"min":1,"max":1,"training":{"Polizei":{"police_motorcycle":{"all":true}}}},"icon":"motorcycle","possibleBuildings":[6,19],"special":"Das Polizeimotorrad kann im Spiel anstelle eines FuStW verwendet werden. Der Nachteil: Es kann keine Gefangenen transportieren und arbeitet nur halb so schnell wie ein FuStW.","minPersonnel":1,"maxPersonnel":1,"schooling":{"Polizei":{"Motorradstaffel":{"all":true}}}},"96":{"caption":"Außenlastbehälter (allgemein)","color":"#0a580c","credits":50000,"coins":10,"staff":{"min":0,"max":0,"training":{"Polizei":{"police_firefighting":{"all":true}}}},"icon":"fill","possibleBuildings":[13],"special":"Kann an Polizeihubschrauber und Polizeihubschrauber mit verbauter Winde angehängt werden. Das Personal auf dem Hubschrauber benötigt zusätzlich die Ausbildung \"brandbekämpfung\".","waterTank":1000,"isTrailer":true,"tractiveVehicles":[61,156],"minPersonnel":0,"maxPersonnel":0,"wtank":1000,"schooling":{"Polizei":{"Brandbekämpfung":{"all":true}}}},"97":{"caption":"ITW","color":"#b87700","credits":30000,"coins":25,"staff":{"min":3,"max":3,"training":{"Feuerwehr":{"intensive_care":{"min":2},"notarzt":{"min":1}},"Rettungsdienst":{"intensive_care":{"min":2},"notarzt":{"min":1}}}},"icon":"ambulance","possibleBuildings":[0,2,18,20,25],"special":"Kann auch als NAW eingesetzt werden. Verdienst bei der Mission: 30 Credits pro km, max. 1.500 Credits. Hat das angefahrene Krankenhaus nicht die erforderliche Abteilung, wird der Verdienst 30% weniger betragen. Kann alle 15 (10 mit Premium) Rettungswachen gekauft werden. 2 Leute brauchen die \"Intensivpflege\" Ausbildung, Eine weitere Person davon die Notarzt Ausbildung","minPersonnel":3,"maxPersonnel":3,"schooling":{"Feuerwehr":{"Intensivpflege":{"min":2},"Notarzt-Ausbildung":{"min":1}},"Rettungsdienst":{"Intensivpflege":{"min":2},"Notarzt-Ausbildung":{"min":1}}}},"98":{"caption":"Zivilstreifenwagen","color":"#005500","credits":5000,"coins":25,"staff":{"min":1,"max":2,"training":{"Polizei":{"criminal_investigation":{"all":true}}}},"icon":"taxi","possibleBuildings":[6,19],"special":"Kann FuStW in bestimmten Einsätzen ersetzen. Wird auf vorhandene Polizeistellplätze gestellt.","minPersonnel":1,"maxPersonnel":2,"schooling":{"Polizei":{"Kriminalpolizei":{"all":true}}}},"100":{"caption":"MLW 4","color":"#36759e","credits":15000,"coins":25,"staff":{"min":1,"max":7,"training":{"THW":{"water_damage_pump":{"all":true}}}},"icon":"truck","possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":7,"schooling":{"THW":{"Fachgruppe Wasserschaden/Pumpen":{"all":true}}}},"101":{"caption":"Anh SwPu","color":"#36759e","credits":15000,"coins":25,"staff":{"min":0,"max":0,"training":{"THW":{"water_damage_pump":{"min":1}}}},"icon":"trailer","possibleBuildings":[9],"pumpCapacity":15000,"pumpType":"sewage","waterBonus":25,"isTrailer":true,"tractiveVehicles":[100,123],"minPersonnel":0,"maxPersonnel":0,"pumpcap":15000,"schooling":{"THW":{"Fachgruppe Wasserschaden/Pumpen":{"min":1}}}},"102":{"caption":"Anh 7","color":"#36759e","credits":15000,"coins":25,"staff":{"min":0,"max":0,"training":{"THW":{"water_damage_pump":{"min":1}}}},"icon":"trailer","possibleBuildings":[9],"pumpCapacity":12400,"pumpType":"sewage","waterBonus":25,"isTrailer":true,"tractiveVehicles":[100,123],"minPersonnel":0,"maxPersonnel":0,"pumpcap":12400,"schooling":{"THW":{"Fachgruppe Wasserschaden/Pumpen":{"min":1}}}},"103":{"caption":"FuStW (DGL)","color":"#339900","credits":25000,"coins":25,"staff":{"min":1,"max":2,"training":{"Polizei":{"police_service_group_leader":{"min":1}}}},"icon":"taxi","possibleBuildings":[6,19],"special":"Pro aktivierten Dienstgruppenleitung-Ausbau kann ein Funkstreifenwagen (Dienstgruppenleitung) gekauft werden.","minPersonnel":1,"maxPersonnel":2,"schooling":{"Polizei":{"Dienstgruppenleitung":{"min":1}}}},"104":{"caption":"GW-L1","color":"#330000","credits":8000,"coins":15,"staff":{"min":1,"max":6},"icon":"truck-ramp-box","possibleBuildings":[0,18],"equipmentCapacity":20,"minPersonnel":1,"maxPersonnel":6,"schooling":null},"105":{"caption":"GW-L2","color":"#330000","credits":12000,"coins":25,"staff":{"min":1,"max":6},"icon":"truck-ramp-box","possibleBuildings":[0,18],"equipmentCapacity":30,"minPersonnel":1,"maxPersonnel":6,"schooling":null},"106":{"caption":"MTF-L","color":"#330000","credits":4000,"coins":10,"staff":{"min":1,"max":6},"icon":"truck-ramp-box","possibleBuildings":[0,18],"equipmentCapacity":15,"minPersonnel":1,"maxPersonnel":6,"schooling":null},"107":{"caption":"LF-L","color":"#330000","credits":9000,"coins":15,"staff":{"min":1,"max":9},"icon":"truck-ramp-box","possibleBuildings":[0,18],"waterTank":2000,"pumpCapacity":2000,"pumpType":"fire","equipmentCapacity":15,"foamTank":150,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":9,"wtank":2000,"pumpcap":2000,"ftank":150,"schooling":null},"108":{"caption":"AB-L","color":"#330000","credits":7000,"coins":12,"staff":{"min":0,"max":0},"icon":"truck-ramp-box","possibleBuildings":[0,18],"equipmentCapacity":30,"isTrailer":true,"tractiveVehicles":[46],"minPersonnel":0,"maxPersonnel":0,"schooling":null},"109":{"caption":"MzGW SB","color":"#001bcc","credits":15000,"coins":25,"staff":{"min":1,"max":9,"training":{"THW":{"heavy_rescue":{"all":true}}}},"icon":"truck-pickup","possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":9,"schooling":{"THW":{"Fachgruppe Schwere Bergung":{"all":true}}}},"110":{"caption":"NEA50","color":"#36759e","credits":10000,"coins":20,"staff":{"min":0,"max":0},"icon":"trailer","possibleBuildings":[9],"special":"Es handelt sich um einen Anhänger, der ein Zugfahrzeug benötigt. (MzGW (FGr N))","isTrailer":true,"tractiveVehicles":[41],"minPersonnel":0,"maxPersonnel":0,"schooling":null},"111":{"caption":"NEA50","color":"#f60303","credits":10000,"coins":20,"staff":{"min":0,"max":0},"icon":"trailer","special":"Es handelt sich um einen Anhänger, der ein Zugfahrzeug benötigt. (HLF 10, RW, GW-Gefahrgut, Dekon-P, WLF, GW-L1, GW-L2, LF 8/6, LF 10/6, LF 16-TS, SW 2000-Tr, SW Kats, TLF 3000, TLF 16/24-Tr, TLF 16/25)","possibleBuildings":[0,18],"isTrailer":true,"tractiveVehicles":[90,4,27,53,104,105,6,8,9,15,16,18,21,22],"minPersonnel":0,"maxPersonnel":0,"schooling":null},"112":{"caption":"NEA200","color":"#36759e","credits":50000,"coins":20,"staff":{"min":0,"max":0,"training":{"THW":{"thw_energy_supply":{"min":1}}}},"icon":"trailer","special":"Es handelt sich um einen Anhänger, der ein Zugfahrzeug benötigt. (LKW 7 Lbw (FGr E), LKW 7 Lbw)","isTrailer":true,"tractiveVehicles":[122],"possibleBuildings":[9],"minPersonnel":0,"maxPersonnel":0,"schooling":{"THW":{"Fachgruppe Elektroversorgung":{"min":1}}}},"113":{"caption":"NEA200","color":"#fd090f","credits":50000,"coins":20,"staff":{"min":0,"max":0,"training":{"Feuerwehr":{"energy_supply":{"min":1}}}},"icon":"trailer","special":"Es handelt sich um einen Anhänger, der ein Zugfahrzeug benötigt. (HLF 10, RW, GW-Gefahrgut, Dekon-P, WLF, GW-L1, GW-L2, LF 8/6, LF 10/6, LF 16-TS, SW 2000-Tr, SW Kats, TLF 3000, TLF 16/24-Tr, TLF 16/25)","isTrailer":true,"tractiveVehicles":[90,4,27,53,104,105,6,8,9,15,16,18,21,22],"possibleBuildings":[0],"minPersonnel":0,"maxPersonnel":0,"schooling":{"Feuerwehr":{"NEA200 Fortbildung":{"min":1}}}},"114":{"caption":"GW-Lüfter","color":"#b40f0f","credits":25000,"coins":25,"staff":{"min":1,"max":2},"icon":"fan","special":"Mobile Großventilatoren führen Rauch und Hitze aus großen Gebäuden ab.","possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":2,"schooling":null},"115":{"caption":"Anh Lüfter","color":"#b62e2e","credits":10000,"coins":15,"staff":{"min":0,"max":0},"icon":"trailer","special":"Es handelt sich um einen Anhänger, der ein Zugfahrzeug benötigt. (HLF 10, RW, GW-Gefahrgut, Dekon-P, WLF, GW-L1, GW-L2, LF 8/6, LF 10/6, LF 16-TS, SW 2000-Tr, SW Kats, TLF 3000, TLF 16/24-Tr, TLF 16/25, GW-Werkfeuerwehr, GW-A)","isTrailer":true,"tractiveVehicles":[90,4,27,53,104,105,6,8,9,15,16,18,21,22,83,5],"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"schooling":null},"116":{"caption":"AB-Lüfter","color":"#9d2424","credits":7000,"coins":12,"staff":{"min":0,"max":0},"icon":"square","possibleBuildings":[0,18],"isTrailer":true,"tractiveVehicles":[46],"minPersonnel":0,"maxPersonnel":0,"schooling":null},"117":{"caption":"AB-Tank","color":"#9d2424","credits":4000,"coins":12,"staff":{"min":0,"max":0},"icon":"square","waterTank":10000,"possibleBuildings":[0,18],"isTrailer":true,"tractiveVehicles":[46],"minPersonnel":0,"maxPersonnel":0,"wtank":10000,"schooling":null},"118":{"caption":"Kleintankwagen","color":"#dd2222","credits":10000,"coins":15,"staff":{"min":1,"max":3},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":10000,"minPersonnel":1,"maxPersonnel":3,"wtank":10000,"schooling":null},"119":{"caption":"AB-Lösch","color":"#9d2424","credits":8000,"coins":12,"staff":{"min":0,"max":0},"icon":"square","possibleBuildings":[0,18],"waterTank":8000,"isTrailer":true,"tractiveVehicles":[46],"canBeRefit":true,"minPersonnel":0,"maxPersonnel":0,"wtank":8000,"schooling":null},"120":{"caption":"Tankwagen","color":"#dd2222","credits":15000,"coins":15,"staff":{"min":1,"max":3},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":20000,"minPersonnel":1,"maxPersonnel":3,"wtank":20000,"schooling":null},"121":{"caption":"GTLF","color":"#dd2222","credits":10000,"coins":15,"staff":{"min":1,"max":3},"icon":"truck-moving","possibleBuildings":[0,18],"waterTank":10000,"foamTank":1500,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":3,"wtank":10000,"ftank":1500,"schooling":null},"122":{"caption":"LKW 7 Lbw (FGr E)","color":"#36759e","credits":15000,"coins":25,"staff":{"min":1,"max":3},"icon":"truck","possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":3,"schooling":null},"123":{"caption":"LKW 7 Lbw (FGr WP)","color":"#36759e","credits":15000,"coins":25,"staff":{"min":1,"max":3},"icon":"truck","possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":3,"schooling":null},"124":{"caption":"MTW-OV","color":"#36759e","credits":15000,"coins":13,"staff":{"min":1,"max":7},"icon":"truck","possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":7,"schooling":null},"125":{"caption":"MTW-Tr UL","color":"#36759e","credits":10000,"coins":15,"staff":{"min":4,"max":4,"training":{"THW":{"thw_drone":{"all":true}}}},"icon":"truck","possibleBuildings":[9],"minPersonnel":4,"maxPersonnel":4,"schooling":{"THW":{"Trupp Unbemannte Luftfahrtsysteme":{"all":true}}}},"126":{"caption":"MTF Drohne","color":"#fd090f","credits":10000,"coins":15,"staff":{"min":4,"max":5,"training":{"Feuerwehr":{"fire_drone":{"min":4}}}},"icon":"truck","possibleBuildings":[0,18],"minPersonnel":4,"maxPersonnel":5,"schooling":{"Feuerwehr":{"Drohnen-Schulung":{"min":4}}}},"127":{"caption":"GW-UAS","color":"#bb5811","credits":10000,"coins":15,"staff":{"min":4,"max":4,"training":{"Rettungsdienst":{"seg_drone":{"all":true}}}},"icon":"truck","possibleBuildings":[12],"minPersonnel":4,"maxPersonnel":4,"schooling":{"Rettungsdienst":{"Drohnenoperator":{"all":true}}}},"128":{"caption":"ELW Drohne","color":"#fd090f","credits":20000,"coins":25,"staff":{"min":4,"max":5,"training":{"Feuerwehr":{"fire_drone":{"all":true}}}},"icon":"truck","possibleBuildings":[0,18],"special":"Der ELW Drohne ist ein Einsatzleitwagen 1 und eine Drohneneinheit für die Ortung und Erkundung aus der Luft.","minPersonnel":4,"maxPersonnel":5,"schooling":{"Feuerwehr":{"Drohnen-Schulung":{"all":true}}}},"129":{"caption":"ELW 2 Drohne","color":"#fd090f","credits":35000,"coins":25,"staff":{"min":4,"max":6,"training":{"Feuerwehr":{"fire_drone":{"all":true},"elw2":{"all":true}}}},"icon":"truck","possibleBuildings":[0,18],"special":"Der ELW2 Drohne kombiniert einen Einsatzleitwagen 2 mit einer Drohneneinheit für die Ortung und Erkundung aus der Luft.","minPersonnel":4,"maxPersonnel":6,"schooling":{"Feuerwehr":{"Drohnen-Schulung":{"all":true},"ELW 2 Lehrgang":{"all":true}}}},"130":{"caption":"GW-Bt","color":"#a34100","credits":35000,"coins":25,"staff":{"min":3,"max":3,"training":{"Rettungsdienst":{"care_service":{"min":1},"care_service_equipment":{"min":2}}}},"icon":"car-side","possibleBuildings":[12],"special":"Der GW-Bt transportiert Betreuungs- und Verpflegungsausstattung und kann als Feldküche zur Versorgung von Einsatzkräften und Betroffenen","minPersonnel":3,"maxPersonnel":3,"schooling":{"Rettungsdienst":{"Betreuungsdienst":{"min":1},"Verpflegungshelfer":{"min":2}}}},"131":{"caption":"Bt-Kombi","color":"#a34100","credits":25000,"coins":15,"staff":{"min":1,"max":9,"training":{"Rettungsdienst":{"care_service":{"all":true}}}},"icon":"car-side","possibleBuildings":[12],"special":"Der Bt-Kombi transportiert Betreuungsdienstler zur Versorgung von Einsatzkräften und Betroffenen zu Einsätzen.","minPersonnel":1,"maxPersonnel":9,"schooling":{"Rettungsdienst":{"Betreuungsdienst":{"all":true}}}},"132":{"caption":"FKH","color":"#a34100","credits":20000,"coins":15,"staff":{"min":0,"max":0},"icon":"car-side","possibleBuildings":[12],"isTrailer":true,"tractiveVehicles":[133],"special":"Der FKH kann als Feldküche zur Versorgung von Einsatzkräften und Betroffenen eingesetzt werden und ist Teil der Betreuungs- und Verpflegungsausstattung.","minPersonnel":0,"maxPersonnel":0,"schooling":null},"133":{"caption":"Bt LKW","color":"#a34100","credits":15000,"coins":15,"staff":{"min":3,"max":3,"training":{"Rettungsdienst":{"care_service":{"min":1},"care_service_equipment":{"min":2}}}},"icon":"car-side","possibleBuildings":[12],"special":"Der Bt LKW transportiert Betreuungs- und Verpflegungsausstattung ohne Feldküche und muss mit einem FKH kombiniert werden","minPersonnel":3,"maxPersonnel":3,"schooling":{"Rettungsdienst":{"Betreuungsdienst":{"min":1},"Verpflegungshelfer":{"min":2}}}},"134":{"caption":"Pferdetransporter klein","color":"#438350","credits":20000,"coins":20,"staff":{"min":2,"max":4,"training":{"Polizei":{"police_horse":{"min":2}}}},"icon":"horse","possibleBuildings":[11,24],"special":"Transportiert 2 Pferde","minPersonnel":2,"maxPersonnel":4,"schooling":{"Polizei":{"Reiterstaffel":{"min":2}}}},"135":{"caption":"Pferdetransporter groß","color":"#438350","credits":120000,"coins":25,"staff":{"min":2,"max":2,"trainingAtScene":4,"training":{"Polizei":{"police_horse":{"min":0}}}},"icon":"horse","possibleBuildings":[11,24],"special":"Transportiert 4 Pferde","minPersonnel":2,"maxPersonnel":2,"schooling":{"Polizei":{"Reiterstaffel":{"min":0}}}},"136":{"caption":"Anh Pferdetransport","color":"#438350","credits":15000,"coins":15,"staff":{"min":0,"max":0,"trainingAtScene":2,"training":{"Polizei":{"police_horse":{"min":0}}}},"icon":"horse","possibleBuildings":[11,24],"isTrailer":true,"tractiveVehicles":[134,135,137],"special":"Transportiert 2 Pferde","minPersonnel":0,"maxPersonnel":0,"schooling":{"Polizei":{"Reiterstaffel":{"min":0}}}},"137":{"caption":"Zugfahrzeug Pferdetransport","color":"#438350","credits":5000,"coins":10,"staff":{"min":1,"max":6},"icon":"horse","possibleBuildings":[11,24],"special":"Kann den Anh Pferdetransport ziehen.","minPersonnel":1,"maxPersonnel":6,"schooling":null},"138":{"caption":"GW-Verpflegung","color":"#a34100","credits":20000,"coins":25,"staff":{"min":3,"max":6,"training":{"Feuerwehr":{"fire_care_service":{"min":1},"care_service_equipment":{"min":2}}}},"icon":"car-side","possibleBuildings":[0,18],"special":"","minPersonnel":3,"maxPersonnel":6,"schooling":{"Feuerwehr":{"Feuerwehr-Verpflegungseinheit":{"min":1},"Verpflegungshelfer":{"min":2}}}},"139":{"caption":"GW-Küche","color":"#a34100","credits":35000,"coins":25,"staff":{"min":3,"max":3,"training":{"Feuerwehr":{"fire_care_service":{"min":1},"care_service_equipment":{"min":2}}}},"icon":"car-side","possibleBuildings":[0,18],"special":"","minPersonnel":3,"maxPersonnel":3,"schooling":{"Feuerwehr":{"Feuerwehr-Verpflegungseinheit":{"min":1},"Verpflegungshelfer":{"min":2}}}},"140":{"caption":"MTW-Verpflegung","color":"#a34100","credits":15000,"coins":13,"staff":{"min":6,"max":6,"training":{"Feuerwehr":{"fire_care_service":{"all":true}}}},"icon":"car-side","possibleBuildings":[0,18],"minPersonnel":6,"maxPersonnel":6,"schooling":{"Feuerwehr":{"Feuerwehr-Verpflegungseinheit":{"all":true}}}},"141":{"caption":"FKH","color":"#a34100","credits":10000,"coins":15,"staff":{"min":0,"max":0},"icon":"car-side","possibleBuildings":[0,18],"isTrailer":true,"tractiveVehicles":[138],"special":"Der FKH kann zur Versorgung von Einsatzkräften eingesetzt werden und ist Teil des Verpflegungsdienstes.","minPersonnel":0,"maxPersonnel":0,"schooling":null},"142":{"caption":"AB-Küche","color":"#9d2424","credits":7000,"coins":12,"staff":{"min":0,"max":0},"icon":"square","possibleBuildings":[0,18],"isTrailer":true,"tractiveVehicles":[46],"minPersonnel":0,"maxPersonnel":0,"schooling":null},"143":{"caption":"Anh Schlauch","color":"#b62e2e","credits":5000,"coins":10,"staff":{"min":0,"max":0},"icon":"trailer","special":"Es handelt sich um einen Anhänger, der ein Zugfahrzeug benötigt. (HLF 10, RW, GW-Gefahrgut, Dekon-P, GW-L1, GW-L2, LF 10, LF 8/6, LF 10/6, LF 16-TS, SW 2000-Tr, SW Kats, TLF 3000, TLF 16/24-Tr, TLF 16/25, MTW)","isTrailer":true,"waterBonus":10,"tractiveVehicles":[90,4,27,53,104,105,6,8,9,15,16,18,21,22,36],"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"schooling":null},"144":{"caption":"FüKW (THW)","color":"#36759e","credits":15000,"coins":15,"staff":{"min":1,"max":4,"training":{"THW":{"thw_command":{"all":true}}}},"icon":"truck","possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":4,"schooling":{"THW":{"Fachzug Führung und Kommunikation":{"all":true}}}},"145":{"caption":"FüKomKW","color":"#36759e","credits":25000,"coins":25,"staff":{"min":1,"max":7,"training":{"THW":{"thw_command":{"all":true}}}},"icon":"truck","possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":7,"schooling":{"THW":{"Fachzug Führung und Kommunikation":{"all":true}}}},"146":{"caption":"Anh FüLa","color":"#36759e","credits":10000,"coins":10,"staff":{"min":0,"max":0},"icon":"truck","isTrailer":true,"tractiveVehicles":[145],"possibleBuildings":[9],"minPersonnel":0,"maxPersonnel":0,"schooling":null},"147":{"caption":"FmKW","color":"#36759e","credits":20000,"coins":25,"staff":{"min":1,"max":7,"training":{"THW":{"thw_command":{"all":true}}}},"icon":"truck","possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":7,"schooling":{"THW":{"Fachzug Führung und Kommunikation":{"all":true}}}},"148":{"caption":"MTW-FGr K","color":"#36759e","credits":20000,"coins":25,"staff":{"min":4,"max":4,"training":{"THW":{"thw_command":{"all":true}}}},"icon":"truck","possibleBuildings":[9],"minPersonnel":4,"maxPersonnel":4,"schooling":{"THW":{"Fachzug Führung und Kommunikation":{"all":true}}}},"149":{"caption":"GW-Bergrettung (NEF)","color":"#bc7f52","credits":25000,"coins":25,"staff":{"min":3,"max":6,"training":{"Rettungsdienst":{"notarzt":{"min":1}}}},"equipmentCapacity":10,"icon":"truck","possibleBuildings":[25],"minPersonnel":3,"maxPersonnel":6,"schooling":{"Rettungsdienst":{"Notarzt-Ausbildung":{"min":1}}}},"150":{"caption":"GW-Bergrettung","color":"#bc7f52","credits":15000,"coins":15,"staff":{"min":3,"max":6},"equipmentCapacity":10,"icon":"truck","possibleBuildings":[25],"minPersonnel":3,"maxPersonnel":6,"schooling":null},"151":{"caption":"ELW Bergrettung","color":"#bc7f52","credits":25000,"coins":25,"staff":{"min":1,"max":3,"training":{"Rettungsdienst":{"mountain_command":{"all":true}}}},"icon":"truck","possibleBuildings":[25],"minPersonnel":1,"maxPersonnel":3,"schooling":{"Rettungsdienst":{"Einsatzleiter Bergrettung":{"all":true}}}},"152":{"caption":"ATV","color":"#bc7f52","credits":5000,"coins":15,"staff":{"min":1,"max":1},"icon":"truck","possibleBuildings":[25],"minPersonnel":1,"maxPersonnel":1,"schooling":null},"153":{"caption":"Hundestaffel (Bergrettung)","color":"#bc7f52","credits":25000,"coins":25,"staff":{"min":4,"max":5,"training":{"Rettungsdienst":{"seg_rescue_dogs":{"all":true}}}},"icon":"truck","possibleBuildings":[25],"minPersonnel":4,"maxPersonnel":5,"schooling":{"Rettungsdienst":{"Rettungshundeführer":{"all":true}}}},"154":{"caption":"Schneefahrzeug","color":"#bc7f52","credits":10000,"coins":15,"staff":{"min":1,"max":1},"icon":"truck","possibleBuildings":[25],"minPersonnel":1,"maxPersonnel":1,"schooling":null},"155":{"caption":"Anh Höhenrettung (Bergrettung)","color":"#bc7f52","credits":10000,"coins":10,"staff":{"min":0,"max":0,"training":{"Rettungsdienst":{"mountain_height_rescue":{"min":4}}}},"icon":"truck","isTrailer":true,"tractiveVehicles":[149,150],"possibleBuildings":[25],"minPersonnel":0,"maxPersonnel":0,"schooling":{"Rettungsdienst":{"Höhenretter":{"min":4}}}},"156":{"caption":"Polizeihubschrauber mit verbauter Winde","color":"#bc7f52","credits":400000,"coins":30,"staff":{"min":1,"max":3,"training":{"Polizei":{"polizeihubschrauber":{"min":1},"police_helicopter_lift":{"min":1}}}},"icon":"truck","possibleBuildings":[13],"minPersonnel":1,"maxPersonnel":3,"schooling":{"Polizei":{"Polizeihubschrauber":{"min":1},"Windenoperator":{"min":1}}}},"157":{"caption":"RTH Winde","color":"#bc7f52","credits":400000,"coins":30,"staff":{"min":1,"max":2,"training":{"Rettungsdienst":{"rescue_helicopter_lift":{"min":1},"notarzt":{"min":1}}}},"icon":"truck","possibleBuildings":[5],"minPersonnel":1,"maxPersonnel":2,"schooling":{"Rettungsdienst":{"Windenoperator":{"min":1},"Notarzt-Ausbildung":{"min":1}}}},"158":{"caption":"GW-Höhenrettung (Bergrettung)","color":"#bc7f52","credits":25000,"coins":25,"staff":{"min":4,"max":4,"training":{"Rettungsdienst":{"mountain_height_rescue":{"all":true}}}},"icon":"truck","possibleBuildings":[25],"minPersonnel":4,"maxPersonnel":4,"schooling":{"Rettungsdienst":{"Höhenretter":{"all":true}}}},"159":{"caption":"Seenotrettungskreuzer","color":"#cf871a","credits":75000,"coins":25,"staff":{"min":4,"max":9,"training":{"Wasserrettung":{"coastal_rescue":{"all":true}}}},"icon":"ship","possibleBuildings":[26],"minPersonnel":4,"maxPersonnel":9,"schooling":{"Wasserrettung":{"Seenotretter":{"all":true}}}},"160":{"caption":"Seenotrettungsboot","color":"#cf871a","credits":50000,"coins":10,"staff":{"min":1,"max":2},"icon":"ship","possibleBuildings":[26],"minPersonnel":1,"maxPersonnel":2,"schooling":null},"161":{"caption":"Hubschrauber (Seenotrettung)","color":"#cf871a","credits":400000,"coins":30,"staff":{"min":3,"max":4,"training":{"Wasserrettung":{"coastal_helicopter":{"min":1},"coastal_helicopter_lift":{"min":1},"emergency_paramedic_water_rescue":{"min":1}}}},"icon":"helicopter","possibleBuildings":[28],"minPersonnel":3,"maxPersonnel":4,"schooling":{"Wasserrettung":{"Hubschrauberpilot (Seenotrettung)":{"min":1},"Windenoperator":{"min":1},"Wasserrettungsausbildung für Notfallsanitäter":{"min":1}}}},"162":{"caption":"RW-Schiene","color":"#992b22","credits":18500,"coins":25,"staff":{"min":1,"max":3,"training":{"Feuerwehr":{"railway_fire":{"all":true}}}},"icon":"truck","possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3,"schooling":{"Feuerwehr":{"Bahnrettung":{"all":true}}}},"163":{"caption":"HLF Schiene","color":"#992b22","credits":30000,"coins":25,"staff":{"min":1,"max":9,"training":{"Feuerwehr":{"railway_fire":{"all":true}}}},"icon":"truck","possibleBuildings":[0,18],"waterTank":1460,"pumpCapacity":2400,"pumpType":"fire","foamTank":150,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":9,"wtank":1460,"pumpcap":2400,"ftank":150,"schooling":{"Feuerwehr":{"Bahnrettung":{"all":true}}}},"164":{"caption":"AB-Schiene","color":"#992b22","credits":7000,"coins":15,"staff":{"min":0,"max":0},"icon":"square","possibleBuildings":[0,18],"isTrailer":true,"tractiveVehicles":[46],"minPersonnel":0,"maxPersonnel":0,"schooling":null},"165":{"caption":"LauKw","color":"#1a7d2a","credits":32000,"coins":25,"staff":{"min":5,"max":5,"training":{"Polizei":{"police_speaker_operator":{"all":true}}}},"icon":"bus","possibleBuildings":[11],"minPersonnel":5,"maxPersonnel":5,"schooling":{"Polizei":{"Lautsprecheroperator":{"all":true}}}},"166":{"caption":"PTLF 4000","color":"#992b22","credits":10000,"coins":15,"staff":{"min":1,"max":2},"icon":"truck","possibleBuildings":[0,18],"waterTank":4000,"foamTank":1000,"pumpCapacity":2000,"pumpType":"fire","canBeRefit":true,"minPersonnel":1,"maxPersonnel":2,"wtank":4000,"pumpcap":2000,"ftank":1000,"schooling":null},"167":{"caption":"SLF","color":"#992b22","credits":10000,"coins":15,"staff":{"min":1,"max":2},"icon":"truck","possibleBuildings":[0,18],"waterTank":3500,"foamTank":5000,"canBeRefit":true,"minPersonnel":1,"maxPersonnel":2,"wtank":3500,"ftank":5000,"schooling":null},"168":{"caption":"Anh Sonderlöschmittel","color":"#b62e2e","credits":5000,"coins":10,"staff":{"min":0,"max":0},"icon":"trailer","special":"Es handelt sich um einen Anhänger, der ein Zugfahrzeug benötigt. (HLF 10, RW, GW-Gefahrgut, Dekon-P, GW-L1, GW-L2, LF 10, LF 8/6, LF 10/6, LF 16-TS, SW 2000-Tr, SW Kats, TLF 3000, TLF 16/24-Tr, TLF 16/25, MTW)","isTrailer":true,"foamTank":250,"tractiveVehicles":[90,4,27,53,104,105,6,8,9,15,16,18,21,22,36],"possibleBuildings":[0,18],"canBeRefit":true,"minPersonnel":0,"maxPersonnel":0,"ftank":250,"schooling":null},"169":{"caption":"AB-Sonderlöschmittel","color":"#992b22","credits":6000,"coins":12,"staff":{"min":0,"max":0},"icon":"square","possibleBuildings":[0,18],"foamTank":10000,"isTrailer":true,"tractiveVehicles":[46],"canBeRefit":true,"minPersonnel":0,"maxPersonnel":0,"ftank":10000,"schooling":null},"170":{"caption":"AB-Wasser/Schaum","color":"#992b22","credits":6000,"coins":12,"staff":{"min":0,"max":0},"icon":"square","possibleBuildings":[0,18],"foamTank":5000,"waterTank":3000,"isTrailer":true,"tractiveVehicles":[46],"canBeRefit":true,"minPersonnel":0,"maxPersonnel":0,"wtank":3000,"ftank":5000,"schooling":null},"171":{"caption":"GW-TeSi","color":"#a34100","credits":35000,"coins":25,"staff":{"min":1,"max":5,"training":{"Rettungsdienst":{"disaster_response_technology":{"all":true}}}},"icon":"car-side","possibleBuildings":[12],"special":"Der Gerätewagen Technik und Sicherheit ist bei Großeinsätzen für die technische und logistische Unterstützung anderer Einsatzgruppen zuständig.","minPersonnel":1,"maxPersonnel":5,"schooling":{"Rettungsdienst":{"Technik und Sicherheit":{"all":true}}}},"172":{"caption":"LKW Technik (Notstrom)","color":"#a34100","credits":30000,"coins":25,"staff":{"min":2,"max":6,"training":{"Rettungsdienst":{"disaster_response_technology":{"min":1}}}},"icon":"car-side","possibleBuildings":[12],"special":"Der LKW Technik (Notstrom) unterstützt andere SEG-Einheiten mit Strom und Licht. Dementsprechend ist er ein wichtiger Bestandteil der technischen Infrastruktur bei SEG-Einsätzen.","minPersonnel":2,"maxPersonnel":6,"schooling":{"Rettungsdienst":{"Technik und Sicherheit":{"min":1}}}},"173":{"caption":"MTW-TeSi","color":"#a34100","credits":20000,"coins":25,"staff":{"min":1,"max":7,"training":{"Rettungsdienst":{"disaster_response_technology":{"min":1}}}},"icon":"car-side","possibleBuildings":[12],"special":"Der MTW Technik und Sicherheit transportiert Einsatzkräfte der Gruppe Technik und Sicherheit.","minPersonnel":1,"maxPersonnel":7,"schooling":{"Rettungsdienst":{"Technik und Sicherheit":{"min":1}}}},"174":{"caption":"Anh TeSi","color":"#a34100","credits":10000,"coins":15,"staff":{"min":0,"max":0,"training":{"Rettungsdienst":{"disaster_response_technology":{"min":2}}}},"icon":"car-side","possibleBuildings":[12],"isTrailer":true,"tractiveVehicles":[171,173],"special":"Der Anhänger Technik und Sicherheit wird bei SEG-Einsätzen für den Transport von technischer Ausrüstung und den Infrastrukturaufbau genutzt. Es handelt sich um einen Anhänger, der ein Zugfahrzeug benötigt. (GW TeSi)","minPersonnel":0,"maxPersonnel":0,"schooling":{"Rettungsdienst":{"Technik und Sicherheit":{"min":2}}}},"175":{"caption":"Anh NEA 50","color":"#a34100","credits":10000,"coins":15,"staff":{"min":0,"max":0,"training":{"Rettungsdienst":{"disaster_response_technology":{"min":2}}}},"icon":"car-side","possibleBuildings":[12],"isTrailer":true,"tractiveVehicles":[172],"special":"Es handelt sich um einen Anhänger, der ein Zugfahrzeug benötigt. (LKW Technik (Notstrom)). Ist gleichwertig mit den anderen beiden NEA50's","minPersonnel":0,"maxPersonnel":0,"schooling":{"Rettungsdienst":{"Technik und Sicherheit":{"min":2}}}},"176":{"caption":"LKW 7 Lbw (FGr Log-V)","color":"#36759e","credits":15000,"coins":25,"staff":{"min":3,"max":3,"training":{"THW":{"thw_care_service":{"min":1},"care_service_equipment":{"min":2}}}},"icon":"truck","possibleBuildings":[9],"special":"","minPersonnel":3,"maxPersonnel":3,"schooling":{"THW":{"Logistik-Verpflegung":{"min":1},"Verpflegungshelfer":{"min":2}}}},"177":{"caption":"MTW-FGr Log-V","color":"#36759e","credits":2500,"coins":12,"staff":{"min":5,"max":5,"training":{"THW":{"thw_care_service":{"all":true}}}},"icon":"car-side","possibleBuildings":[9],"minPersonnel":5,"maxPersonnel":5,"schooling":{"THW":{"Logistik-Verpflegung":{"all":true}}}},"178":{"caption":"Anh 12 Lbw (FGr Log-V)","color":"#36759e","credits":5000,"coins":12,"staff":{"min":0,"max":0},"icon":"car-side","possibleBuildings":[9],"isTrailer":true,"tractiveVehicles":[176],"special":"Der Anh 12 Lbw (FGr Log-V) dient zur Verpflegung von Einsatzkräften und Betroffenen und ist Teil der Betreuungs- und Verpflegungsausstattung. Er hat somit dieselbe Funktion wie der Anh FKH der Feuerwehr.","minPersonnel":0,"maxPersonnel":0,"schooling":null},"179":{"caption":"AB-NEA50","color":"#f60303","credits":5000,"coins":12,"staff":{"min":0,"max":0},"icon":"square","special":"","possibleBuildings":[0,18],"isTrailer":true,"tractiveVehicles":[46],"minPersonnel":0,"maxPersonnel":0,"schooling":null},"180":{"caption":"AB-NEA200","color":"#fd090f","credits":8000,"coins":12,"staff":{"min":0,"max":0,"training":{"Feuerwehr":{"energy_supply":{"min":1}}}},"icon":"square","special":"","isTrailer":true,"tractiveVehicles":[46],"possibleBuildings":[0],"minPersonnel":0,"maxPersonnel":0,"schooling":{"Feuerwehr":{"NEA200 Fortbildung":{"min":1}}}},"181":{"caption":"MzGW (FGr BrB)","color":"#001bcc","credits":15000,"coins":25,"staff":{"min":6,"max":9,"training":{"THW":{"thw_bridge_construction":{"all":true}}}},"icon":"truck-pickup","possibleBuildings":[9],"minPersonnel":6,"maxPersonnel":9,"schooling":{"THW":{"Fachgruppe Brückenbau":{"all":true}}}},"182":{"caption":"Mobilkran","color":"#001bcc","credits":30000,"coins":25,"staff":{"min":1,"max":1,"training":{"THW":{"thw_bridge_construction_crane":{"all":true}}}},"icon":"truck","possibleBuildings":[9],"special":"Kann durch den FwK ersetzt werden","minPersonnel":1,"maxPersonnel":1,"schooling":{"THW":{"Kranführer":{"all":true}}}},"183":{"caption":"Anh Plattform (FGr BrB)","color":"#001bcc","credits":6000,"coins":12,"staff":{"min":0,"max":0,"training":{"THW":{"thw_bridge_construction":{"min":6}}}},"icon":"trailer","special":"Es handelt sich um einen Anhänger, der ein Zugfahrzeug benötigt. (MzGW (FGr BrB))","isTrailer":true,"tractiveVehicles":[181],"possibleBuildings":[9],"minPersonnel":0,"maxPersonnel":0,"schooling":{"THW":{"Fachgruppe Brückenbau":{"min":6}}}},"184":{"caption":"FuStW (AP)","color":"#005500","credits":12500,"coins":25,"staff":{"min":2,"max":2,"training":{"Polizei":{"highway_police":{"all":true}}}},"icon":"taxi","possibleBuildings":[6,19,29],"minPersonnel":2,"maxPersonnel":2,"schooling":{"Polizei":{"Autobahnpolizei":{"all":true}}}},"185":{"caption":"GW-Tierrettung","color":"#b12f26","credits":15000,"coins":25,"staff":{"min":2,"max":6},"icon":"truck","possibleBuildings":[0,18],"minPersonnel":2,"maxPersonnel":6,"schooling":null},"186":{"caption":"Anh Tierrettung","color":"#d63c3c","credits":6500,"coins":10,"staff":{"min":0,"max":0},"icon":"trailer","special":"Es handelt sich um einen Anhänger, der ein Zugfahrzeug benötigt. (HLF 10, RW, GW-Gefahrgut, Dekon-P, GW-L1, GW-L2, LF 10, LF 8/6, LF 10/6, LF 16-TS, SW 2000-Tr, SW-KatS, TLF 3000, TLF 16/24-Tr, TLF 16/25, MTW, TSF-W, MLF, KLF, GW-A, GW-Tierrettung)","isTrailer":true,"tractiveVehicles":[90,4,27,53,104,105,1,5,6,8,9,15,16,18,21,22,36,37,88,89,185],"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"schooling":null},"187":{"caption":"TLF 3000 W","color":"#b12f26","credits":5000,"coins":25,"staff":{"min":0,"max":3,"training":{"Feuerwehr":{"wildfire":{"all":true}}}},"icon":"truck","possibleBuildings":[0,18],"waterTank":3000,"pumpCapacity":2000,"pumpType":"fire","foamTank":150,"canBeRefit":true,"minPersonnel":0,"maxPersonnel":3,"wtank":3000,"pumpcap":2000,"ftank":150,"schooling":{"Feuerwehr":{"Wald- und Vegetationsbrandbekämpfung":{"all":true}}}},"188":{"caption":"TLF 5000 W","color":"#b12f26","credits":5000,"coins":25,"staff":{"min":0,"max":3,"training":{"Feuerwehr":{"wildfire":{"all":true}}}},"icon":"truck","possibleBuildings":[0,18],"waterTank":5000,"pumpCapacity":2000,"pumpType":"fire","foamTank":500,"canBeRefit":true,"minPersonnel":0,"maxPersonnel":3,"wtank":5000,"pumpcap":2000,"ftank":500,"schooling":{"Feuerwehr":{"Wald- und Vegetationsbrandbekämpfung":{"all":true}}}},"189":{"caption":"GTLF 10000 W","color":"#b12f26","credits":10000,"coins":25,"staff":{"min":0,"max":3,"training":{"Feuerwehr":{"wildfire":{"all":true}}}},"icon":"truck","possibleBuildings":[0,18],"waterTank":10000,"pumpCapacity":2000,"pumpType":"fire","foamTank":1000,"canBeRefit":true,"minPersonnel":0,"maxPersonnel":3,"wtank":10000,"pumpcap":2000,"ftank":1000,"schooling":{"Feuerwehr":{"Wald- und Vegetationsbrandbekämpfung":{"all":true}}}},"190":{"caption":"GW-Waldbrand","color":"#b12f26","credits":20000,"coins":25,"staff":{"min":0,"max":3,"training":{"Feuerwehr":{"wildfire":{"all":true}}}},"icon":"truck","possibleBuildings":[0,18],"waterTank":500,"pumpCapacity":500,"pumpType":"fire","foamTank":50,"waterBonus":10,"canBeRefit":true,"minPersonnel":0,"maxPersonnel":3,"wtank":500,"pumpcap":500,"ftank":50,"schooling":{"Feuerwehr":{"Wald- und Vegetationsbrandbekämpfung":{"all":true}}}},"191":{"caption":"Anh Waldbrand","color":"#d63c3c","credits":15000,"coins":20,"staff":{"min":0,"max":0,"training":{"Feuerwehr":{"wildfire":{"min":1}}}},"icon":"trailer","special":"Es handelt sich um einen Anhänger, der ein Zugfahrzeug benötigt. (GW-Waldbrand, GW-L1, GW-L2, LF-L, MTF-L, GW-L2-Wasser)","isTrailer":true,"tractiveVehicles":[190,11,104,105,106,107],"possibleBuildings":[0,18],"waterTank":500,"pumpCapacity":500,"pumpType":"fire","foamTank":50,"waterBonus":10,"canBeRefit":true,"minPersonnel":0,"maxPersonnel":0,"wtank":500,"pumpcap":500,"ftank":50,"schooling":{"Feuerwehr":{"Wald- und Vegetationsbrandbekämpfung":{"min":1}}}},"192":{"caption":"AB-Waldbrand","color":"#fd090f","credits":6000,"coins":12,"staff":{"min":0,"max":0,"training":{"Feuerwehr":{"wildfire":{"min":1}}}},"icon":"square","special":"","isTrailer":true,"tractiveVehicles":[46],"possibleBuildings":[0,18],"pumpCapacity":500,"pumpType":"fire","waterBonus":10,"canBeRefit":true,"minPersonnel":0,"maxPersonnel":0,"pumpcap":500,"schooling":{"Feuerwehr":{"Wald- und Vegetationsbrandbekämpfung":{"min":1}}}},"193":{"caption":"ITH","color":"#bc7f52","credits":400000,"coins":30,"staff":{"min":3,"max":4,"training":{"Rettungsdienst":{"intensive_care":{"min":2},"notarzt":{"min":1}}}},"equipmentCapacity":10,"icon":"truck","possibleBuildings":[5],"minPersonnel":3,"maxPersonnel":4,"schooling":{"Rettungsdienst":{"Intensivpflege":{"min":2},"Notarzt-Ausbildung":{"min":1}}}}},"schoolings":{"Feuerwehr":[{"caption":"GW-Messtechnik Lehrgang","duration":"3 Tage","staffList":"GW-Messtechnik","key":"gw_messtechnik"},{"caption":"GW-Gefahrgut Lehrgang","duration":"3 Tage","staffList":"GW-Gefahrgut","key":"gw_gefahrgut"},{"caption":"Höhenrettung Lehrgang","duration":"4 Tage","staffList":"GW-Höhenrettung","key":"gw_hoehenrettung"},{"caption":"ELW 2 Lehrgang","duration":"7 Tage","staffList":"ELW 2","key":"elw2"},{"caption":"Wechsellader Lehrgang","duration":"2 Tage","staffList":"Wechsellader","key":"wechsellader"},{"caption":"Dekon-P Lehrgang","duration":"3 Tage","staffList":"Dekon-P","key":"dekon_p"},{"caption":"Feuerwehrkran Lehrgang","duration":"3 Tage","staffList":"Feuerwehrkran","key":"fwk"},{"caption":"GW-Wasserrettung Lehrgang","duration":"3 Tage","staffList":"GW-Wasserrettung","key":"gw_wasserrettung"},{"caption":"GW-Taucher Lehrgang","duration":"5 Tage","staffList":"GW-Taucher","key":"gw_taucher"},{"caption":"Notarzt-Ausbildung","duration":"7 Tage","staffList":"Notarzt","key":"notarzt"},{"caption":"Flugfeldlöschfahrzeug-Ausbildung","duration":"7 Tage","staffList":"Flugfeldlöschfahrzeug","key":"arff"},{"caption":"Rettungstreppen-Ausbildung","duration":"2 Tage","staffList":"Rettungstreppe","key":"rettungstreppe"},{"caption":"Werkfeuerwehr-Ausbildung","duration":"2 Tage","staffList":"Werkfeuerwehr","key":"werkfeuerwehr"},{"caption":"Intensivpflege","duration":"3 Tage","staffList":"Intensivpflege","key":"intensive_care"},{"caption":"NEA200 Fortbildung","duration":"7 Tage","staffList":"NEA200","key":"energy_supply"},{"caption":"Drohnen-Schulung","duration":"3 Tage","staffList":"Drohnen-Schulung","key":"fire_drone"},{"caption":"Feuerwehr-Verpflegungseinheit","duration":"3 Tage","staffList":"Feuerwehr-Verpflegungseinheit","key":"fire_care_service"},{"caption":"Verpflegungshelfer","duration":"3 Tage","staffList":"Verpflegungshelfer","key":"care_service_equipment"},{"caption":"Bahnrettung","duration":"3 Tage","staffList":"Bahnrettung","key":"railway_fire"},{"caption":"Wald- und Vegetationsbrandbekämpfung","duration":"1 Tag","staffList":"Wald- und Vegetationsbrandbekämpfung","key":"wildfire"}],"Polizei":[{"caption":"Zugführer (leBefKw)","duration":"7 Tage","staffList":"Zugführer (leBefKw)","key":"police_einsatzleiter"},{"caption":"Hundertschaftsführer (FüKw)","duration":"7 Tage","staffList":"Hundertschaftsführer (FüKw)","key":"police_fukw"},{"caption":"Polizeihubschrauber","duration":"7 Tage","staffList":"Polizeihubschrauber","key":"polizeihubschrauber"},{"caption":"Wasserwerfer","duration":"7 Tage","staffList":"Wasserwerfer","key":"police_wasserwerfer"},{"caption":"SEK","duration":"7 Tage","staffList":"SEK","key":"police_sek"},{"caption":"MEK","duration":"7 Tage","staffList":"MEK","key":"police_mek"},{"caption":"Hundeführer (Schutzhund)","duration":"7 Tage","staffList":"Hundeführer (Schutzhund)","key":"k9"},{"caption":"Motorradstaffel","duration":"3 Tage","staffList":"Motorradstaffel","key":"police_motorcycle"},{"caption":"Brandbekämpfung","duration":"3 Tage","staffList":"Brandbekämpfung","key":"police_firefighting"},{"caption":"Kriminalpolizei","duration":"7 Tage","staffList":"Kriminalpolizist","key":"criminal_investigation"},{"caption":"Dienstgruppenleitung","duration":"7 Tage","staffList":"Dienstgruppenleitung","key":"police_service_group_leader"},{"caption":"Reiterstaffel","duration":"3 Tage","staffList":"Reiterstaffel","key":"police_horse"},{"caption":"Windenoperator","duration":"5 Tage","staffList":"Windenoperator","key":"police_helicopter_lift"},{"caption":"Lautsprecheroperator","duration":"3 Tage","staffList":"Lautsprecheroperator","key":"police_speaker_operator"},{"caption":"Autobahnpolizei","duration":"3 Tage","staffList":"Autobahnpolizei","key":"highway_police"}],"Rettungsdienst":[{"caption":"Notarzt-Ausbildung","duration":"7 Tage","staffList":"Notarzt","key":"notarzt"},{"caption":"LNA-Ausbildung","duration":"9 Tage","staffList":"LNA","key":"lna"},{"caption":"OrgL-Ausbildung","duration":"11 Tage","staffList":"OrgL","key":"orgl"},{"caption":"SEG - Einsatzleitung","duration":"4 Tage","staffList":"Einsatzleitung (SEG)","key":"seg_elw"},{"caption":"SEG - GW-San","duration":"3 Tage","staffList":"GW-San","key":"seg_gw_san"},{"caption":"GW-Wasserrettung Lehrgang","duration":"3 Tage","staffList":"GW-Wasserrettung","key":"gw_wasserrettung"},{"caption":"GW-Taucher Lehrgang","duration":"5 Tage","staffList":"GW-Taucher","key":"gw_taucher"},{"caption":"Rettungshundeführer","duration":"5 Tage","staffList":"Rettungshundeführer","key":"seg_rescue_dogs"},{"caption":"Intensivpflege","duration":"3 Tage","staffList":"Intensivpflege","key":"intensive_care"},{"caption":"Drohnenoperator","duration":"3 Tage","staffList":"Drohnenoperator","key":"seg_drone"},{"caption":"Betreuungsdienst","duration":"3 Tage","staffList":"Betreuungshelfer","key":"care_service"},{"caption":"Verpflegungshelfer","duration":"3 Tage","staffList":"Verpflegungshelfer","key":"care_service_equipment"},{"caption":"Höhenretter","duration":"5 Tage","staffList":"Höhenretter","key":"mountain_height_rescue"},{"caption":"Windenoperator","duration":"5 Tage","staffList":"Windenoperator","key":"rescue_helicopter_lift"},{"caption":"Einsatzleiter Bergrettung","duration":"5 Tage","staffList":"EL Bergrettung","key":"mountain_command"},{"caption":"Technik und Sicherheit","duration":"5 Tage","staffList":"SEG - Technik und Sicherheit","key":"disaster_response_technology"}],"THW":[{"caption":"Zugtrupp","duration":"7 Tage","staffList":"Zugtrupp","key":"thw_zugtrupp"},{"caption":"Fachgruppe Räumen","duration":"7 Tage","staffList":"Fachgruppe Räumen","key":"thw_raumen"},{"caption":"Fachgruppe Wassergefahren","duration":"3 Tage","staffList":"GW-Wasserrettung","key":"gw_wasserrettung"},{"caption":"Fachgruppe Bergungstaucher","duration":"5 Tage","staffList":"GW-Taucher","key":"gw_taucher"},{"caption":"Fachgruppe Rettungshundeführer","duration":"5 Tage","staffList":"Rettungshundeführer (THW)","key":"thw_rescue_dogs"},{"caption":"Fachgruppe Wasserschaden/Pumpen","duration":"7 Tage","staffList":"Fachgruppe Wasserschaden/Pumpen","key":"water_damage_pump"},{"caption":"Fachgruppe Schwere Bergung","duration":"7 Tage","staffList":"FGr SB","key":"heavy_rescue"},{"caption":"Fachgruppe Elektroversorgung","duration":"7 Tage","staffList":"FGr E","key":"thw_energy_supply"},{"caption":"Trupp Unbemannte Luftfahrtsysteme","duration":"3 Tage","staffList":"Tr UL","key":"thw_drone"},{"caption":"Fachzug Führung und Kommunikation","duration":"7 Tage","staffList":"Fachzug Führung und Kommunikation","key":"thw_command"},{"caption":"Logistik-Verpflegung","duration":"3 Tage","staffList":"Logistik-Verpflegung","key":"thw_care_service"},{"caption":"Verpflegungshelfer","duration":"3 Tage","staffList":"Verpflegungshelfer","key":"care_service_equipment"},{"caption":"Fachgruppe Brückenbau","duration":"3 Tage","staffList":"Fachgruppe Brückenbau","key":"thw_bridge_construction"},{"caption":"Kranführer","duration":"3 Tage","staffList":"Kranführer","key":"thw_bridge_construction_crane"}],"Wasserrettung":[{"caption":"Seenotretter","duration":"5 Tage","staffList":"Seenotretter","key":"coastal_rescue"},{"caption":"Hubschrauberpilot (Seenotrettung)","duration":"5 Tage","staffList":"Hubschrauberpilot (Seenotrettung)","key":"coastal_helicopter"},{"caption":"Windenoperator","duration":"5 Tage","staffList":"Windenoperator","key":"coastal_helicopter_lift"},{"caption":"Wasserrettungsausbildung für Notfallsanitäter","duration":"7 Tage","staffList":"Notfallsanitäter mit Wasserrettungsausbildung","key":"emergency_paramedic_water_rescue"}]}};
+    const CATALOG_BUILTIN_STAND = '2026-12-25';
+    const CATALOG_BUILTIN = {"buildings":{"0":{"startParkingLots":1,"caption":"Feuerwache","schoolingTypes":["Feuerwehr"],"schools":[1],"extensions":[{"caption":"Rettungsdienst","credits":100000,"duration":"7 Tage","unlocksVehicleTypes":[28,38,29,73,74,97]},{"caption":"Abrollbehälter-Stellplatz","credits":100000,"duration":"7 Tage","unlocksVehicleTypes":[46,47,48,49,54,62,71,77,78,108,116,117,119,142,169,170],"givesParkingLots":1,"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,169,170,179,180,192]]},{"caption":"Abrollbehälter-Stellplatz","credits":100000,"duration":"7 Tage","unlocksVehicleTypes":[46,47,48,49,54,62,71,77,78,108,116,117,119,142,169,170],"givesParkingLots":1,"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,169,170,179,180,192]]},{"caption":"Abrollbehälter-Stellplatz","credits":100000,"duration":"7 Tage","unlocksVehicleTypes":[46,47,48,49,54,62,71,77,78,108,116,117,119,142,169,170],"givesParkingLots":1,"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,169,170,179,180,192]]},{"caption":"Abrollbehälter-Stellplatz","credits":100000,"duration":"7 Tage","unlocksVehicleTypes":[46,47,48,49,54,62,71,77,78,108,116,117,119,142,169,170],"givesParkingLots":1,"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,169,170,179,180,192]]},{"caption":"Abrollbehälter-Stellplatz","credits":100000,"duration":"7 Tage","unlocksVehicleTypes":[46,47,48,49,54,62,71,77,78,108,116,117,119,142,169,170],"givesParkingLots":1,"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,169,170,179,180,192]]},{"caption":"Wasserrettung","credits":400000,"duration":"7 Tage","unlocksVehicleTypes":[63,64,70]},{"caption":"Abrollbehälter-Stellplatz","credits":100000,"duration":"7 Tage","unlocksVehicleTypes":[46,47,48,49,54,62,71,77,78,108,116,117,119,142,169,170],"givesParkingLots":1,"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,169,170,179,180,192]]},{"caption":"Flughafenfeuerwehr","credits":300000,"duration":"7 Tage","unlocksVehicleTypes":[75,76]},{"caption":"Großwache","credits":1000000,"duration":"7 Tage","givesParkingLots":10},{"caption":"Abrollbehälter-Stellplatz","credits":100000,"duration":"7 Tage","unlocksVehicleTypes":[46,47,48,49,54,62,71,77,78,108,116,117,119,142,169,170],"givesParkingLots":1,"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,169,170,179,180,192]]},{"caption":"Abrollbehälter-Stellplatz","credits":100000,"duration":"7 Tage","unlocksVehicleTypes":[46,47,48,49,54,62,71,77,78,108,116,117,119,142,169,170],"givesParkingLots":1,"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,169,170,179,180,192]]},{"caption":"Abrollbehälter-Stellplatz","credits":100000,"duration":"7 Tage","unlocksVehicleTypes":[46,47,48,49,54,62,71,77,78,108,116,117,119,142,169,170],"givesParkingLots":1,"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,169,170,179,180,192]]},{"caption":"Werkfeuerwehr","credits":100000,"duration":"7 Tage","unlocksVehicleTypes":[83,84,85,86]},{"caption":"Netzersatzanlage 50","credits":100000,"duration":"5 Tage","unlocksVehicleTypes":[111,179]},{"caption":"Netzersatzanlage 200","credits":200000,"duration":"7 Tage","unlocksVehicleTypes":[113,180],"givesParkingLots":2,"parkingLotReservations":[[113],[180]]},{"caption":"Großlüfter","credits":75000,"duration":"5 Tage","unlocksVehicleTypes":[114,115,116]},{"caption":"Abrollbehälter-Stellplatz","credits":100000,"duration":"7 Tage","unlocksVehicleTypes":[46,47,48,49,54,62,71,77,78,108,116,117,119,142,169,170],"givesParkingLots":1,"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,169,170,179,180,192]]},{"caption":"Drohneneinheit","credits":150000,"duration":"5 Tage","unlocksVehicleTypes":[126,128,129],"givesParkingLots":1,"parkingLotReservations":[[126,128,129]]},{"caption":"Verpflegungsdienst","credits":200000,"duration":"5 Tage","unlocksVehicleTypes":[139,141,142,138,140],"givesParkingLots":2,"parkingLotReservations":[[139,141,138,140],[139,141,138,140]]},{"caption":"Anhänger-Stellplatz","credits":75000,"duration":"3 Tage","givesParkingLots":1,"parkingLotReservations":[[111,115,141,70,143,168,186,191]]},{"caption":"Anhänger-Stellplatz","credits":75000,"duration":"3 Tage","givesParkingLots":1,"parkingLotReservations":[[111,115,141,70,143,168,186,191]]},{"caption":"Anhänger-Stellplatz","credits":75000,"duration":"3 Tage","givesParkingLots":1,"parkingLotReservations":[[111,115,141,70,143,168,186,191]]},{"caption":"Anhänger-Stellplatz","credits":75000,"duration":"3 Tage","givesParkingLots":1,"parkingLotReservations":[[111,115,141,70,143,168,186,191]]},{"caption":"Anhänger-Stellplatz","credits":75000,"duration":"3 Tage","givesParkingLots":1,"parkingLotReservations":[[111,115,141,70,143,168,186,191]]},{"caption":"Bahnrettung","credits":125000,"duration":"5 Tage","unlocksVehicleTypes":[162,163,164],"givesParkingLots":1,"parkingLotReservations":[[162,163]]},{"caption":"Abrollbehälter-Stellplatz","credits":150000,"duration":"7 Tage","unlocksVehicleTypes":[46,47,48,49,54,62,71,77,78,108,116,117,119,142,169,170],"givesParkingLots":1,"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,169,170,179,180,192]]},{"caption":"Abrollbehälter-Stellplatz","credits":150000,"duration":"7 Tage","unlocksVehicleTypes":[46,47,48,49,54,62,71,77,78,108,116,117,119,142,169,170],"givesParkingLots":1,"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,169,170,179,180,192]]},{"caption":"Abrollbehälter-Stellplatz","credits":150000,"duration":"7 Tage","unlocksVehicleTypes":[46,47,48,49,54,62,71,77,78,108,116,117,119,142,169,170],"givesParkingLots":1,"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164,169,170,179,180,192]]},{"caption":"Tierrettung","credits":100000,"duration":"3 Tage","unlocksVehicleTypes":[185,186],"givesParkingLots":1,"parkingLotReservations":[[185,186,104,105,106,107,108,11]]},{"caption":"Wald- und Vegetationsbrandbekämpfung","credits":200000,"duration":"5 Tage","unlocksVehicleTypes":[187,188,189,190,191,192],"givesParkingLots":4,"parkingLotReservations":[[187,188,189,190,191,104,105,106,107,46,11],[187,188,189,190,191,104,105,106,107,46,11],[187,188,189,190,191,104,105,106,107,46,11],[187,188,189,190,191,104,105,106,107,46,11]]}],"levelPrices":{"credits":[10000,50000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000]},"maxLevel":19},"1":{"startClassrooms":1,"caption":"Feuerwehrschule","school":"Feuerwehr","extensions":[{"credits":400000,"duration":"7 Tage","caption":"Weiterer Klassenraum"},{"credits":400000,"duration":"7 Tage","caption":"Weiterer Klassenraum"},{"credits":400000,"duration":"7 Tage","caption":"Weiterer Klassenraum"}],"levelPrices":{"credits":[]},"maxLevel":0},"2":{"startParkingLots":1,"caption":"Rettungswache","schoolingTypes":["Rettungsdienst"],"schools":[3],"extensions":[{"caption":"Großwache","credits":1000000,"duration":"7 Tage","givesParkingLots":10}],"levelPrices":{"credits":[10000,50000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000]},"maxLevel":14},"3":{"startClassrooms":1,"caption":"Rettungsschule","school":"Rettungsdienst","extensions":[{"credits":400000,"duration":"7 Tage","caption":"Weiterer Klassenraum"},{"credits":400000,"duration":"7 Tage","caption":"Weiterer Klassenraum"},{"credits":400000,"duration":"7 Tage","caption":"Weiterer Klassenraum"}],"levelPrices":{"credits":[]},"maxLevel":0},"4":{"caption":"Krankenhaus","extensions":[{"credits":10000,"duration":"7 Tage","caption":"Allgemeine Innere"},{"credits":10000,"duration":"7 Tage","caption":"Allgemeine Chirurgie"},{"credits":70000,"duration":"7 Tage","caption":"Gynäkologie"},{"credits":70000,"duration":"7 Tage","caption":"Urologie"},{"credits":70000,"duration":"7 Tage","caption":"Unfallchirurgie"},{"credits":70000,"duration":"7 Tage","caption":"Neurologie"},{"credits":70000,"duration":"7 Tage","caption":"Neurochirurgie"},{"credits":70000,"duration":"7 Tage","caption":"Kardiologie"},{"credits":70000,"duration":"7 Tage","caption":"Kardiochirurgie"},{"caption":"Großkrankenhaus","credits":200000,"duration":"7 Tage"}],"levelPrices":{"credits":[19000,19000,19000,19000,19000,19000,19000,19000,19000,19000,19000,19000,19000,19000,19000,19000,19000,19000,19000,19000]},"maxLevel":20},"5":{"startParkingLots":1,"caption":"Rettungshubschrauber-Station","schoolingTypes":["Rettungsdienst"],"schools":[3],"extensions":[{"credits":200000,"duration":"3 Tage","caption":"Windenrettung","unlocksVehicleTypes":[157]}],"maxLevel":-1,"levelPrices":{"credits":[1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000]}},"6":{"startParkingLots":1,"caption":"Polizeiwache","schoolingTypes":["Polizei"],"schools":[8],"extensions":[{"credits":25000,"duration":"7 Tage","caption":"Zelle"},{"credits":25000,"duration":"7 Tage","caption":"Zelle"},{"caption":"Zelle","credits":25000,"duration":"7 Tage"},{"credits":25000,"duration":"7 Tage","caption":"Zelle"},{"credits":25000,"duration":"7 Tage","caption":"Zelle"},{"credits":25000,"duration":"7 Tage","caption":"Zelle"},{"credits":25000,"duration":"7 Tage","caption":"Zelle"},{"credits":25000,"duration":"7 Tage","caption":"Zelle"},{"credits":25000,"duration":"7 Tage","caption":"Zelle"},{"credits":25000,"duration":"7 Tage","caption":"Zelle"},{"credits":100000,"duration":"5 Tage","caption":"Diensthundestaffel","unlocksVehicleTypes":[94],"givesParkingLots":1,"parkingLotReservations":[[94]]},{"credits":100000,"duration":"7 Tage","caption":"Kriminalpolizei","unlocksVehicleTypes":[98]},{"credits":200000,"duration":"7 Tage","caption":"Dienstgruppenleitung","unlocksVehicleTypes":[103],"givesParkingLots":1,"parkingLotReservations":[[103]]},{"credits":75000,"duration":"2 Tage","caption":"Motorradstaffel","unlocksVehicleTypes":[95],"givesParkingLots":2,"parkingLotReservations":[[95],[95]]},{"caption":"Großwache","credits":1000000,"duration":"7 Tage","givesParkingLots":10},{"caption":"Großgewahrsam","credits":200000,"duration":"7 Tage","unlocksVehicleTypes":[52],"givesParkingLots":1,"parkingLotReservations":[[52]]},{"caption":"Autobahnpolizei","credits":75000,"duration":"2 Tage","unlocksVehicleTypes":[184],"givesParkingLots":2,"parkingLotReservations":[[184],[184]]}],"levelPrices":{"credits":[10000,50000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000]},"maxLevel":14},"7":{"caption":"Leitstelle","isDispatchCenter":true,"extensions":[],"levelPrices":{"credits":[]},"maxLevel":0},"8":{"startClassrooms":1,"caption":"Polizeischule","school":"Polizei","extensions":[{"credits":400000,"duration":"7 Tage","caption":"Weiterer Klassenraum"},{"credits":400000,"duration":"7 Tage","caption":"Weiterer Klassenraum"},{"credits":400000,"duration":"7 Tage","caption":"Weiterer Klassenraum"}],"levelPrices":{"credits":[]},"maxLevel":0},"9":{"startParkingLots":1,"caption":"THW","schoolingTypes":["THW"],"schools":[10],"extensions":[{"credits":25000,"duration":"7 Tage","caption":"1. Technischer Zug: Fachgruppe Notversorgung/Notinstandsetzung","unlocksVehicleTypes":[41,110],"givesParkingLots":2,"parkingLotReservations":[[41],[110]]},{"credits":25000,"duration":"7 Tage","caption":"1. Technischer Zug: Zugtrupp","unlocksVehicleTypes":[40],"givesParkingLots":1,"parkingLotReservations":[[40]]},{"credits":25000,"duration":"7 Tage","caption":"Fachgruppe Räumen","unlocksVehicleTypes":[42,43,44,45],"givesParkingLots":4,"parkingLotReservations":[[42],[43],[44],[45]]},{"credits":500000,"duration":"7 Tage","caption":"Fachgruppe Wassergefahren","unlocksVehicleTypes":[69,65,66,67,68],"givesParkingLots":5,"parkingLotReservations":[[69],[65],[66],[67],[68]]},{"credits":25000,"duration":"7 Tage","caption":"2. Technischer Zug - Bergungsgruppe","unlocksVehicleTypes":[39],"givesParkingLots":1,"parkingLotReservations":[[39]]},{"credits":25000,"duration":"7 Tage","caption":"2. Technischer Zug: Fachgruppe Notversorgung/Notinstandsetzung","unlocksVehicleTypes":[41,110],"givesParkingLots":2,"parkingLotReservations":[[41],[110]]},{"credits":25000,"duration":"7 Tage","caption":"2. Technischer Zug: Zugtrupp","unlocksVehicleTypes":[40],"givesParkingLots":1,"parkingLotReservations":[[40]]},{"credits":450000,"duration":"7 Tage","caption":"Fachgruppe Ortung","unlocksVehicleTypes":[93,92],"givesParkingLots":4,"parkingLotReservations":[[93],[93],[92],[92]]},{"credits":200000,"duration":"7 Tage","caption":"Fachgruppe Wasserschaden/Pumpen","unlocksVehicleTypes":[123,100,101,102],"givesParkingLots":4,"parkingLotReservations":[[123],[100],[101],[102]]},{"credits":200000,"duration":"7 Tage","caption":"Fachgruppe Schwere Bergung","unlocksVehicleTypes":[109],"givesParkingLots":1,"parkingLotReservations":[[109]]},{"credits":200000,"duration":"7 Tage","caption":"Fachgruppe Elektroversorgung","unlocksVehicleTypes":[122,112],"givesParkingLots":2,"parkingLotReservations":[[122],[112]]},{"credits":50000,"duration":"3 Tage","caption":"Ortsverbands-Mannschaftstransportwagen","unlocksVehicleTypes":[124],"givesParkingLots":2,"parkingLotReservations":[[124],[124]]},{"credits":50000,"duration":"5 Tage","caption":"Trupp Unbemannte Luftfahrtsysteme","unlocksVehicleTypes":[125],"givesParkingLots":1,"parkingLotReservations":[[125]]},{"credits":300000,"duration":"7 Tage","caption":"Fachzug Führung und Kommunikation","unlocksVehicleTypes":[144,145,146,147,148],"givesParkingLots":5,"parkingLotReservations":[[144],[145],[146],[147],[148]]},{"credits":50000,"duration":"7 Tage","caption":"Fachgruppe Logistik-Verpflegung","unlocksVehicleTypes":[177,176,178],"givesParkingLots":3,"parkingLotReservations":[[177],[176],[178]]},{"credits":50000,"duration":"7 Tage","caption":"Fachgruppe Brückenbau","unlocksVehicleTypes":[181,182,183],"givesParkingLots":3,"parkingLotReservations":[[181],[182],[183]]}],"levelPrices":{"credits":[]},"maxLevel":0},"10":{"startClassrooms":1,"caption":"THW Bundesschule","school":"THW","extensions":[{"credits":400000,"duration":"7 Tage","caption":"Weiterer Klassenraum"},{"credits":400000,"duration":"7 Tage","caption":"Weiterer Klassenraum"},{"credits":400000,"duration":"7 Tage","caption":"Weiterer Klassenraum"}],"levelPrices":{"credits":[]},"maxLevel":0},"11":{"startParkingLots":4,"caption":"Bereitschaftspolizei","schoolingTypes":["Polizei"],"schools":[8],"extensions":[{"credits":25000,"duration":"3 Tage","caption":"2. Zug der 1. Hundertschaft","unlocksVehicleTypes":[50,35],"givesParkingLots":4,"parkingLotReservations":[[50],[50],[50],[35]]},{"credits":25000,"duration":"3 Tage","caption":"3. Zug der 1. Hundertschaft","unlocksVehicleTypes":[50,35,51],"givesParkingLots":5,"parkingLotReservations":[[50],[50],[50],[35],[51]]},{"credits":25000,"duration":"3 Tage","caption":"Sonderfahrzeug: Gefangenenkraftwagen","unlocksVehicleTypes":[52],"givesParkingLots":1,"parkingLotReservations":[[52]]},{"credits":25000,"duration":"3 Tage","caption":"Technischer Zug: Wasserwerfer","unlocksVehicleTypes":[35,72],"givesParkingLots":4,"parkingLotReservations":[[35],[72],[72],[72]]},{"credits":100000,"duration":"7 Tage","caption":"SEK: 1. Zug","unlocksVehicleTypes":[51,79,80],"givesParkingLots":5,"parkingLotReservations":[[51],[79],[79],[79],[80]]},{"credits":100000,"duration":"7 Tage","caption":"SEK: 2. Zug","unlocksVehicleTypes":[51,79,80],"givesParkingLots":5,"parkingLotReservations":[[51],[79],[79],[79],[80]]},{"credits":100000,"duration":"7 Tage","caption":"MEK: 1. Zug","unlocksVehicleTypes":[51,81,82],"givesParkingLots":5,"parkingLotReservations":[[51],[81],[81],[81],[82]]},{"credits":100000,"duration":"7 Tage","caption":"MEK: 2. Zug","unlocksVehicleTypes":[51,81,82],"givesParkingLots":5,"parkingLotReservations":[[51],[81],[81],[81],[82]]},{"credits":100000,"duration":"5 Tage","caption":"Diensthundestaffel","unlocksVehicleTypes":[94],"givesParkingLots":3,"parkingLotReservations":[[94],[94],[94]]},{"credits":300000,"duration":"5 Tage","caption":"Reiterstaffel","unlocksVehicleTypes":[134,135,137,136],"givesParkingLots":6,"parkingLotReservations":[[134,135,136],[134,135,136],[134,135,136],[137],[137],[137]]},{"credits":100000,"duration":"5 Tage","caption":"Sonderfahrzeug: Lautsprecherkraftwagen","unlocksVehicleTypes":[165],"givesParkingLots":1,"parkingLotReservations":[[165]]}],"levelPrices":{"credits":[]},"maxLevel":0},"12":{"startParkingLots":1,"caption":"Schnelleinsatzgruppe (SEG)","schoolingTypes":["Rettungsdienst"],"schools":[3],"extensions":[{"credits":25000,"duration":"3 Tage","unlocksVehicleTypes":[59],"caption":"Führung","givesParkingLots":1,"parkingLotReservations":[[59]]},{"credits":25500,"duration":"3 Tage","unlocksVehicleTypes":[28,58,60],"caption":"Sanitätsdienst","givesParkingLots":4,"parkingLotReservations":[[58],[58],[28],[60]]},{"credits":500000,"duration":"7 Tage","unlocksVehicleTypes":[63,64,70],"caption":"Wasserrettung","givesParkingLots":3,"parkingLotReservations":[[64],[70],[63]]},{"credits":350000,"duration":"7 tage","unlocksVehicleTypes":[91],"caption":"Rettungshundestaffel","givesParkingLots":2,"parkingLotReservations":[[91],[91]]},{"credits":50000,"duration":"5 Tage","caption":"SEG Drohne","unlocksVehicleTypes":[127],"givesParkingLots":1,"parkingLotReservations":[[127]]},{"credits":200000,"duration":"5 Tage","caption":"Betreuungs- und Verpflegungsdienst","unlocksVehicleTypes":[130,131,132,133],"givesParkingLots":10,"parkingLotReservations":[[130,131,132,133],[130,131,132,133],[130,131,132,133],[130,131,132,133],[130,131,132,133],[130,131,132,133],[130,131,132,133],[133],[133],[133]]},{"credits":200000,"duration":"5 Tage","caption":"Technik und Sicherheit","unlocksVehicleTypes":[171,173,172,174,175],"givesParkingLots":6,"parkingLotReservations":[[171,173,172,174,175],[171,173,172,174,175],[171,173,172,174,175],[171,173,172,174,175],[171,173,172,174,175],[171,173,172,174,175]]}],"levelPrices":{"credits":[]},"maxLevel":0},"13":{"startParkingLots":1,"caption":"Polizeihubschrauberstation","schoolingTypes":["Polizei"],"schools":[8],"extensions":[{"credits":200000,"duration":"3 Tage","givesParkingLots":1,"givesParkingLotsPerLevel":1,"parkingLotReservations":[[96]],"caption":"Außenlastbehälter","unlocksVehicleTypes":[96]},{"credits":200000,"duration":"3 Tage","caption":"Windenrettung","unlocksVehicleTypes":[156]}],"maxLevel":-1,"levelPrices":{"credits":[1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000,1000000]}},"14":{"caption":"Bereitstellungsraum","isStagingArea":true,"extensions":[],"levelPrices":{"credits":[]},"maxLevel":0},"15":{"maxLevel":5,"levelPrices":{"credits":[10000,50000,100000,100000,100000]},"startParkingLots":1,"caption":"Wasserrettung","schoolingTypes":["Rettungsdienst"],"schools":[3],"extensions":[]},"16":{"caption":"Verbandszellen","extensions":[{"caption":"Zelle","credits":25000,"duration":"7 Tage"},{"caption":"Zelle","credits":25000,"duration":"7 Tage"},{"caption":"Zelle","credits":25000,"duration":"7 Tage"},{"caption":"Zelle","credits":25000,"duration":"7 Tage"},{"caption":"Zelle","credits":25000,"duration":"7 Tage"},{"caption":"Zelle","credits":25000,"duration":"7 Tage"},{"caption":"Zelle","credits":25000,"duration":"7 Tage"},{"caption":"Zelle","credits":25000,"duration":"7 Tage"},{"caption":"Zelle","credits":25000,"duration":"7 Tage"},{"caption":"Zelle","credits":25000,"duration":"7 Tage"},{"caption":"Großgewahrsam","credits":200000,"duration":"7 Tage"}],"levelPrices":{"credits":[]},"maxLevel":0},"17":{"startParkingLots":0,"caption":"Polizei-Sondereinheiten","schoolingTypes":["Polizei"],"schools":[8],"extensions":[{"caption":"SEK: 1. Zug","credits":100000,"duration":"7 Tage","givesParkingLots":5,"parkingLotReservations":[[51],[79],[79],[79],[80]],"unlocksVehicleTypes":[51,79,80]},{"caption":"SEK: 2. Zug","credits":100000,"duration":"7 Tage","givesParkingLots":5,"parkingLotReservations":[[51],[79],[79],[79],[80]],"unlocksVehicleTypes":[51,79,80]},{"caption":"MEK: 1. Zug","credits":100000,"duration":"7 Tage","givesParkingLots":5,"parkingLotReservations":[[51],[81],[81],[81],[82]],"unlocksVehicleTypes":[51,81,82]},{"caption":"MEK: 2. Zug","credits":100000,"duration":"7 Tage","givesParkingLots":5,"parkingLotReservations":[[51],[81],[81],[81],[82]],"unlocksVehicleTypes":[51,81,82]},{"caption":"Diensthundestaffel","credits":100000,"duration":"5 Tage","givesParkingLots":3,"parkingLotReservations":[[94],[94],[94]],"unlocksVehicleTypes":[94]}],"levelPrices":{"credits":[]},"maxLevel":0},"18":{"maxLevel":5,"levelPrices":{"credits":[10000,50000,100000,100000,100000]},"startParkingLots":1,"caption":"Feuerwache (Kleinwache)","schoolingTypes":["Feuerwehr"],"schools":[1],"extensions":[{"caption":"Rettungsdienst","credits":100000,"duration":"7 Tage","unlocksVehicleTypes":[28,29,38,73,74,97]},{"caption":"Abrollbehälter-Stellplatz","credits":100000,"duration":"7 Tage","givesParkingLots":1,"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164]],"unlocksVehicleTypes":[47,48,49,54,62,71,77,78,108,116,117,119]},{"caption":"Abrollbehälter-Stellplatz","credits":100000,"duration":"7 Tage","givesParkingLots":1,"parkingLotReservations":[[47,48,49,54,62,71,77,78,108,116,117,119,142,164]],"unlocksVehicleTypes":[47,48,49,54,62,71,77,78,108,116,117,119]},null,null,null,{"caption":"Wasserrettung","credits":400000,"duration":"7 Tage","unlocksVehicleTypes":[64,63,70]},null,{"caption":"Flughafenfeuerwehr","credits":300000,"duration":"7 Tage","unlocksVehicleTypes":[75,76]},null,null,null,null,{"caption":"Werkfeuerwehr","credits":100000,"duration":"7 Tage","unlocksVehicleTypes":[83,84,85,86]},{"caption":"Netzersatzanlage 50","credits":100000,"duration":"5 Tage","unlocksVehicleTypes":[111]},null,{"caption":"Großlüfter","credits":75000,"duration":"5 Tage","unlocksVehicleTypes":[114,115,116]},null,{"caption":"Drohneneinheit","credits":150000,"duration":"5 Tage","givesParkingLots":1,"parkingLotReservations":[[126,128]],"unlocksVehicleTypes":[126,128]},{"caption":"Verpflegungsdienst","credits":200000,"duration":"5 Tage","givesParkingLots":2,"parkingLotReservations":[[138,139,140,141],[138,139,140,141]],"unlocksVehicleTypes":[138,139,140,141,142]},{"caption":"Anhänger-Stellplatz","credits":75000,"duration":"3 Tage","givesParkingLots":1,"parkingLotReservations":[[70,111,115,141,143,168,186,191]]},{"caption":"Anhänger-Stellplatz","credits":75000,"duration":"3 Tage","givesParkingLots":1,"parkingLotReservations":[[70,111,115,141,143,168,186,191]]},null,null,null,{"caption":"Bahnrettung","credits":150000,"duration":"5 Tage","givesParkingLots":1,"parkingLotReservations":[[162,163]],"unlocksVehicleTypes":[162,163,164]},null,null,null,{"caption":"Tierrettung","credits":100000,"duration":"3 Tage","givesParkingLots":1,"parkingLotReservations":[[11,104,105,106,107,108,185,186]],"unlocksVehicleTypes":[185,186]},{"caption":"Wald- und Vegetationsbrandbekämpfung","credits":200000,"duration":"5 Tage","givesParkingLots":4,"parkingLotReservations":[[187,188,189,190,191,192,11,104,105,106,107,46]],"unlocksVehicleTypes":[187,188,189,190,191,192]}]},"19":{"maxLevel":5,"levelPrices":{"credits":[10000,50000,100000,100000,100000]},"startParkingLots":1,"caption":"Polizeiwache (Kleinwache)","schoolingTypes":["Polizei"],"schools":[8],"extensions":[{"caption":"Zelle","credits":25000,"duration":"7 Tage"},{"caption":"Zelle","credits":25000,"duration":"7 Tage"},null,null,null,null,null,null,null,null,{"caption":"Diensthundestaffel","credits":100000,"duration":"5 Tage","givesParkingLots":1,"parkingLotReservations":[[94]],"unlocksVehicleTypes":[94]},{"caption":"Kriminalpolizei","credits":100000,"duration":"7 Tage","unlocksVehicleTypes":[98]},{"caption":"Dienstgruppenleitung","credits":200000,"duration":"7 Tage","givesParkingLots":1,"parkingLotReservations":[[103]],"unlocksVehicleTypes":[103]},{"caption":"Motorradstaffel","credits":75000,"duration":"2 Tage","givesParkingLots":2,"parkingLotReservations":[[95],[95]],"unlocksVehicleTypes":[95]},{"caption":"Autobahnpolizei","credits":75000,"duration":"2 Tage","givesParkingLots":2,"parkingLotReservations":[[184],[184]],"unlocksVehicleTypes":[184]}]},"20":{"maxLevel":5,"levelPrices":{"credits":[10000,50000,100000,100000,100000]},"startParkingLots":1,"caption":"Rettungswache (Kleinwache)","schoolingTypes":["Rettungsdienst"],"schools":[3],"extensions":[]},"21":{"maxLevel":5,"levelPrices":{"credits":[10000,50000,100000,100000,100000]},"startParkingLots":2,"caption":"Rettungshundestaffel","schoolingTypes":["Rettungsdienst"],"schools":[3],"extensions":[]},"22":{"caption":"Großer Komplex","maxLevel":5,"startParkingLots":0,"schools":[],"schoolingTypes":[],"extensions":[],"levelPrices":{"credits":[]}},"23":{"caption":"Kleiner Komplex","maxLevel":5,"startParkingLots":0,"schools":[],"schoolingTypes":[],"extensions":[],"levelPrices":{"credits":[]}},"24":{"startParkingLots":6,"caption":"Reiterstaffel","schoolingTypes":["Polizei"],"schools":[8],"extensions":[{"caption":"Reiterstaffel","credits":300000,"duration":"5 Tage","givesParkingLots":6,"parkingLotReservations":[[134,135,136],[134,135,136],[134,135,136],[137],[137],[137]]},{"caption":"Reiterstaffel","credits":300000,"duration":"5 Tage","givesParkingLots":6,"parkingLotReservations":[[134,135,136],[134,135,136],[134,135,136],[137],[137],[137]]},{"caption":"Reiterstaffel","credits":300000,"duration":"5 Tage","givesParkingLots":6,"parkingLotReservations":[[134,135,136],[134,135,136],[134,135,136],[137],[137],[137]]},{"caption":"Reiterstaffel","credits":300000,"duration":"5 Tage","givesParkingLots":6,"parkingLotReservations":[[134,135,136],[134,135,136],[134,135,136],[137],[137],[137]]},{"caption":"Reiterstaffel","credits":300000,"duration":"5 Tage","givesParkingLots":6,"parkingLotReservations":[[134,135,136],[134,135,136],[134,135,136],[137],[137],[137]]},{"caption":"Reiterstaffel","credits":300000,"duration":"5 Tage","givesParkingLots":6,"parkingLotReservations":[[134,135,136],[134,135,136],[134,135,136],[137],[137],[137]]}],"levelPrices":{"credits":[]},"maxLevel":0},"25":{"startParkingLots":1,"caption":"Bergrettungswache","schoolingTypes":["Rettungsdienst"],"schools":[3],"extensions":[{"credits":50000,"duration":"5 Tage","caption":"Höhenrettung","unlocksVehicleTypes":[158,155],"givesParkingLots":2,"parkingLotReservations":[[158,155],[158,155]]},{"credits":75000,"duration":"5 Tage","caption":"Drohneneinheit"},{"credits":350000,"duration":"5 tage","caption":"Rettungshundestaffel","unlocksVehicleTypes":[153],"givesParkingLots":2,"parkingLotReservations":[[153],[153]]},{"credits":100000,"duration":"7 Tage","caption":"Rettungsdienst","unlocksVehicleTypes":[28,38,29,73,74,97]}],"levelPrices":{"credits":[10000,50000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000]},"maxLevel":14},"26":{"maxLevel":4,"levelPrices":{"credits":[10000,50000,100000,100000]},"startParkingLots":1,"caption":"Seenotrettungswache","schoolingTypes":["Wasserrettung"],"schools":[27],"extensions":[]},"27":{"startClassrooms":1,"caption":"Schule für Seefahrt und Seenotrettung","school":"Wasserrettung","extensions":[{"credits":400000,"duration":"7 Tage","caption":"Weiterer Klassenraum"},{"credits":400000,"duration":"7 Tage","caption":"Weiterer Klassenraum"},{"credits":400000,"duration":"7 Tage","caption":"Weiterer Klassenraum"}],"levelPrices":{"credits":[]},"maxLevel":0},"28":{"startParkingLots":1,"caption":"Hubschrauberstation (Seenotrettung)","schoolingTypes":["Wasserrettung"],"schools":[27],"extensions":[],"levelPrices":{"credits":[]},"maxLevel":0},"29":{"startParkingLots":1,"caption":"Autobahnpolizei","schoolingTypes":["Polizei"],"schools":[8],"extensions":[{"credits":25000,"duration":"7 Tage","caption":"Zelle"},{"credits":25000,"duration":"7 Tage","caption":"Zelle"},{"caption":"Zelle","credits":25000,"duration":"7 Tage"},{"credits":25000,"duration":"7 Tage","caption":"Zelle"},{"credits":25000,"duration":"7 Tage","caption":"Zelle"},{"credits":25000,"duration":"7 Tage","caption":"Zelle"},{"credits":25000,"duration":"7 Tage","caption":"Zelle"},{"credits":25000,"duration":"7 Tage","caption":"Zelle"},{"credits":25000,"duration":"7 Tage","caption":"Zelle"},{"credits":25000,"duration":"7 Tage","caption":"Zelle"}],"levelPrices":{"credits":[10000,50000,100000,100000,100000,100000,100000,100000,100000]},"maxLevel":9}},"vehicles":{"0":{"caption":"LF 20","credits":5000,"staff":{"min":1,"max":9},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":9,"waterTank":2000,"pumpCapacity":2000,"foamTank":150,"canBeRefit":true},"1":{"caption":"LF 10","credits":5000,"staff":{"min":1,"max":9},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":9,"waterTank":1200,"pumpCapacity":1000,"foamTank":150,"canBeRefit":true},"2":{"caption":"DLK 23","credits":10000,"staff":{"min":1,"max":3},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3},"3":{"caption":"ELW 1","credits":10000,"staff":{"min":1,"max":3},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3},"4":{"caption":"RW","credits":12180,"staff":{"min":1,"max":3},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3},"5":{"caption":"GW-A","credits":11680,"staff":{"min":1,"max":3},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3},"6":{"caption":"LF 8/6","credits":5000,"staff":{"min":1,"max":9},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":9,"waterTank":600,"pumpCapacity":800,"foamTank":150,"canBeRefit":true},"7":{"caption":"LF 20/16","credits":5000,"staff":{"min":1,"max":9},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":9,"waterTank":1600,"pumpCapacity":2000,"foamTank":150,"canBeRefit":true},"8":{"caption":"LF 10/6","credits":5000,"staff":{"min":1,"max":9},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":9,"waterTank":600,"pumpCapacity":1000,"foamTank":150,"canBeRefit":true},"9":{"caption":"LF 16-TS","credits":5000,"staff":{"min":1,"max":9},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":9,"pumpCapacity":1600,"foamTank":150,"canBeRefit":true},"10":{"caption":"GW-Öl","credits":12000,"staff":{"min":1,"max":3},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3},"11":{"caption":"GW-L2-Wasser","credits":17300,"staff":{"min":1,"max":3},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3},"12":{"caption":"GW-Messtechnik","credits":18300,"staff":{"min":1,"max":3,"training":{"Feuerwehr":{"gw_messtechnik":{"all":true}}}},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3},"13":{"caption":"SW 1000","credits":17300,"staff":{"min":1,"max":3},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3},"14":{"caption":"SW 2000","credits":17300,"staff":{"min":1,"max":6},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":6},"15":{"caption":"SW 2000-Tr","credits":17300,"staff":{"min":1,"max":3},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3},"16":{"caption":"SW-KatS","credits":17300,"staff":{"min":1,"max":3},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3},"17":{"caption":"TLF 2000","credits":5000,"staff":{"min":1,"max":3},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3,"waterTank":2000,"pumpCapacity":1000,"foamTank":150,"canBeRefit":true},"18":{"caption":"TLF 3000","credits":5000,"staff":{"min":1,"max":3},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3,"waterTank":3000,"pumpCapacity":2000,"foamTank":150,"canBeRefit":true},"19":{"caption":"TLF 8/8","credits":5000,"staff":{"min":1,"max":3},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3,"waterTank":800,"pumpCapacity":800,"foamTank":150,"canBeRefit":true},"20":{"caption":"TLF 8/18","credits":5000,"staff":{"min":1,"max":3},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3,"waterTank":1800,"pumpCapacity":800,"foamTank":150,"canBeRefit":true},"21":{"caption":"TLF 16/24-Tr","credits":5000,"staff":{"min":1,"max":3},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3,"waterTank":2400,"pumpCapacity":1600,"foamTank":150,"canBeRefit":true},"22":{"caption":"TLF 16/25","credits":5000,"staff":{"min":1,"max":6},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":6,"waterTank":2400,"pumpCapacity":1600,"foamTank":750,"canBeRefit":true},"23":{"caption":"TLF 16/45","credits":5000,"staff":{"min":1,"max":3},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3,"waterTank":4500,"pumpCapacity":1600,"foamTank":750,"canBeRefit":true},"24":{"caption":"TLF 20/40","credits":5000,"staff":{"min":1,"max":3},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3,"waterTank":4000,"pumpCapacity":2000,"foamTank":150,"canBeRefit":true},"25":{"caption":"TLF 20/40-SL","credits":5000,"staff":{"min":1,"max":3},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3,"waterTank":4000,"pumpCapacity":2000,"foamTank":750,"canBeRefit":true},"26":{"caption":"TLF 16","credits":5000,"staff":{"min":1,"max":3},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3,"waterTank":1800,"pumpCapacity":1600,"foamTank":150,"canBeRefit":true},"27":{"caption":"GW-Gefahrgut","credits":19200,"staff":{"min":1,"max":3,"training":{"Feuerwehr":{"gw_gefahrgut":{"all":true}}}},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3},"28":{"caption":"RTW","credits":5000,"staff":{"min":1,"max":2},"possibleBuildings":[0,2,12,25,18,20],"minPersonnel":1,"maxPersonnel":2},"29":{"caption":"NEF","credits":20000,"staff":{"min":1,"max":2,"training":{"Feuerwehr":{"notarzt":{"all":true}},"Rettungsdienst":{"notarzt":{"all":true}}}},"possibleBuildings":[0,2,25,18,20],"minPersonnel":1,"maxPersonnel":2},"30":{"caption":"HLF 20","credits":20000,"staff":{"min":1,"max":9},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":9,"waterTank":1600,"pumpCapacity":2000,"foamTank":150,"canBeRefit":true},"31":{"caption":"RTH","credits":300000,"staff":{"min":1,"max":2,"training":{"Rettungsdienst":{"notarzt":{"min":1}}}},"possibleBuildings":[5],"minPersonnel":1,"maxPersonnel":2},"32":{"caption":"FuStW","credits":5000,"staff":{"min":1,"max":2},"possibleBuildings":[6,19],"minPersonnel":1,"maxPersonnel":2},"33":{"caption":"GW-Höhenrettung","credits":19500,"staff":{"min":1,"max":9,"training":{"Feuerwehr":{"gw_hoehenrettung":{"all":true}}}},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":9},"34":{"caption":"ELW 2","credits":25500,"staff":{"min":1,"max":6,"training":{"Feuerwehr":{"elw2":{"all":true}}}},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":6},"35":{"caption":"leBefKw","credits":10000,"staff":{"min":1,"max":3,"training":{"Polizei":{"police_einsatzleiter":{"all":true}}}},"possibleBuildings":[11],"minPersonnel":1,"maxPersonnel":3},"36":{"caption":"MTW","credits":2500,"staff":{"min":1,"max":9},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":9},"37":{"caption":"TSF-W","credits":5000,"staff":{"min":1,"max":6},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":6,"waterTank":500,"pumpCapacity":1000,"foamTank":150,"canBeRefit":true},"38":{"caption":"KTW","credits":5000,"staff":{"min":1,"max":2},"possibleBuildings":[0,2,25,18,20],"minPersonnel":1,"maxPersonnel":2},"39":{"caption":"GKW","credits":13000,"staff":{"min":1,"max":9},"possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":9},"40":{"caption":"MTW-TZ","credits":2500,"staff":{"min":1,"max":4,"training":{"THW":{"thw_zugtrupp":{"all":true}}}},"possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":4},"41":{"caption":"MzGW (FGr N)","credits":15000,"staff":{"min":1,"max":9},"possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":9},"42":{"caption":"LKW K 9","credits":15000,"staff":{"min":1,"max":3,"training":{"THW":{"thw_raumen":{"all":true}}}},"possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":3},"43":{"caption":"BRmG R","credits":15000,"staff":{"min":0,"max":0},"possibleBuildings":[9],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[42]},"44":{"caption":"Anh DLE","credits":10000,"staff":{"min":0,"max":0},"possibleBuildings":[9],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[39,41,45]},"45":{"caption":"MLW 5","credits":2500,"staff":{"min":1,"max":6,"training":{"THW":{"thw_raumen":{"all":true}}}},"possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":6},"46":{"caption":"WLF","credits":5000,"staff":{"min":1,"max":3,"training":{"Feuerwehr":{"wechsellader":{"all":true}}}},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3},"47":{"caption":"AB-Rüst","credits":6000,"staff":{"min":0,"max":0},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[46]},"48":{"caption":"AB-Atemschutz","credits":6000,"staff":{"min":0,"max":0},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[46]},"49":{"caption":"AB-Öl","credits":6000,"staff":{"min":0,"max":0},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[46]},"50":{"caption":"GruKw","credits":10000,"staff":{"min":1,"max":9},"possibleBuildings":[11],"minPersonnel":1,"maxPersonnel":9},"51":{"caption":"FüKW (Polizei)","credits":17500,"staff":{"min":1,"max":3,"training":{"Polizei":{"police_fukw":{"all":true}}}},"possibleBuildings":[11,17],"minPersonnel":1,"maxPersonnel":3},"52":{"caption":"GefKw","credits":13000,"staff":{"min":1,"max":2},"possibleBuildings":[6,11],"minPersonnel":1,"maxPersonnel":2},"53":{"caption":"Dekon-P","credits":23100,"staff":{"min":1,"max":6,"training":{"Feuerwehr":{"dekon_p":{"min":0}}},"trainingAtScene":6},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":6},"54":{"caption":"AB-Dekon-P","credits":6000,"staff":{"min":0,"max":0,"training":{"Feuerwehr":{"dekon_p":{"all":true}}},"trainingAtScene":6},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[46]},"55":{"caption":"KdoW-LNA","credits":20000,"staff":{"min":1,"max":1,"training":{"Rettungsdienst":{"lna":{"all":true}}}},"possibleBuildings":[2,20],"minPersonnel":1,"maxPersonnel":1},"56":{"caption":"KdoW-OrgL","credits":20000,"staff":{"min":1,"max":1,"training":{"Rettungsdienst":{"orgl":{"all":true}}}},"possibleBuildings":[2,20],"minPersonnel":1,"maxPersonnel":1},"57":{"caption":"FwK","credits":30000,"staff":{"min":1,"max":2,"training":{"Feuerwehr":{"fwk":{"all":true}}}},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":2},"58":{"caption":"KTW Typ B","credits":5000,"staff":{"min":1,"max":2},"possibleBuildings":[12],"minPersonnel":1,"maxPersonnel":2},"59":{"caption":"ELW 1 (SEG)","credits":5000,"staff":{"min":1,"max":2,"training":{"Rettungsdienst":{"seg_elw":{"all":true}}}},"possibleBuildings":[12],"minPersonnel":1,"maxPersonnel":2},"60":{"caption":"GW-San","credits":10000,"staff":{"min":6,"max":6,"training":{"Rettungsdienst":{"seg_gw_san":{"all":true}}}},"possibleBuildings":[12],"minPersonnel":6,"maxPersonnel":6},"61":{"caption":"Polizeihubschrauber","credits":300000,"staff":{"min":1,"max":3,"training":{"Polizei":{"polizeihubschrauber":{"all":true}}}},"possibleBuildings":[13],"minPersonnel":1,"maxPersonnel":3},"62":{"caption":"AB-Schlauch","credits":6000,"staff":{"min":0,"max":0},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[46]},"63":{"caption":"GW-Taucher","credits":10000,"staff":{"min":2,"max":2,"training":{"Feuerwehr":{"gw_taucher":{"all":true}},"Rettungsdienst":{"gw_taucher":{"all":true}}}},"possibleBuildings":[0,12,15,18],"minPersonnel":2,"maxPersonnel":2},"64":{"caption":"GW-Wasserrettung","credits":10000,"staff":{"min":1,"max":6,"training":{"Feuerwehr":{"gw_wasserrettung":{"all":true}},"Rettungsdienst":{"gw_wasserrettung":{"all":true}}}},"possibleBuildings":[0,12,15,18],"minPersonnel":1,"maxPersonnel":6},"65":{"caption":"LKW 7 Lkr 19 tm","credits":15000,"staff":{"min":1,"max":2},"possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":2},"66":{"caption":"Anh MzB","credits":6000,"staff":{"min":0,"max":0,"training":{"THW":{"gw_wasserrettung":{"all":true}}},"trainingAtScene":4},"possibleBuildings":[9],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[65]},"67":{"caption":"Anh SchlB","credits":6000,"staff":{"min":0,"max":0,"training":{"THW":{"gw_wasserrettung":{"all":true}}},"trainingAtScene":4},"possibleBuildings":[9],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[65]},"68":{"caption":"Anh MzAB","credits":6000,"staff":{"min":0,"max":0,"training":{"THW":{"gw_wasserrettung":{"all":true}}},"trainingAtScene":4},"possibleBuildings":[9],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[65]},"69":{"caption":"Tauchkraftwagen","credits":10000,"staff":{"min":1,"max":2,"training":{"THW":{"gw_taucher":{"all":true}}}},"possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":2},"70":{"caption":"MZB","credits":6000,"staff":{"min":0,"max":0,"training":{"Feuerwehr":{"gw_wasserrettung":{"all":true}},"Rettungsdienst":{"gw_wasserrettung":{"all":true}}},"trainingAtScene":4},"possibleBuildings":[0,12,15,18],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[63,64]},"71":{"caption":"AB-MZB","credits":6000,"staff":{"min":0,"max":0,"training":{"Feuerwehr":{"gw_wasserrettung":{"all":true}}},"trainingAtScene":4},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[46]},"72":{"caption":"WaWe 10","credits":32000,"staff":{"min":5,"max":5,"training":{"Polizei":{"police_wasserwerfer":{"all":true}}}},"possibleBuildings":[11],"minPersonnel":5,"maxPersonnel":5},"73":{"caption":"GRTW","credits":25000,"staff":{"min":6,"max":6,"training":{"Feuerwehr":{"notarzt":{"min":1}},"Rettungsdienst":{"notarzt":{"min":1}}}},"possibleBuildings":[0,2,25,18,20],"minPersonnel":6,"maxPersonnel":6},"74":{"caption":"NAW","credits":25000,"staff":{"min":3,"max":3,"training":{"Feuerwehr":{"notarzt":{"min":1}},"Rettungsdienst":{"notarzt":{"min":1}}}},"possibleBuildings":[0,2,25,18,20],"minPersonnel":3,"maxPersonnel":3},"75":{"caption":"FLF","credits":80000,"staff":{"min":2,"max":3,"training":{"Feuerwehr":{"arff":{"all":true}}}},"possibleBuildings":[0,18],"minPersonnel":2,"maxPersonnel":3,"waterTank":12000,"foamTank":1500,"canBeRefit":true},"76":{"caption":"Rettungstreppe","credits":20000,"staff":{"min":2,"max":2,"training":{"Feuerwehr":{"rettungstreppe":{"all":true}}}},"possibleBuildings":[0,18],"minPersonnel":2,"maxPersonnel":2},"77":{"caption":"AB-Gefahrgut","credits":6000,"staff":{"min":0,"max":0,"training":{"Feuerwehr":{"gw_gefahrgut":{"all":true}}},"trainingAtScene":1},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[46]},"78":{"caption":"AB-Einsatzleitung","credits":6000,"staff":{"min":0,"max":0,"training":{"Feuerwehr":{"elw2":{"all":true}}},"trainingAtScene":1},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[46]},"79":{"caption":"SEK - ZF","credits":10000,"staff":{"min":3,"max":4,"training":{"Polizei":{"police_sek":{"all":true}}}},"possibleBuildings":[11,17],"minPersonnel":3,"maxPersonnel":4},"80":{"caption":"SEK - MTF","credits":10000,"staff":{"min":9,"max":9,"training":{"Polizei":{"police_sek":{"all":true}}}},"possibleBuildings":[11,17],"minPersonnel":9,"maxPersonnel":9},"81":{"caption":"MEK - ZF","credits":10000,"staff":{"min":3,"max":4,"training":{"Polizei":{"police_mek":{"all":true}}}},"possibleBuildings":[11,17],"minPersonnel":3,"maxPersonnel":4},"82":{"caption":"MEK - MTF","credits":10000,"staff":{"min":9,"max":9,"training":{"Polizei":{"police_mek":{"all":true}}}},"possibleBuildings":[11,17],"minPersonnel":9,"maxPersonnel":9},"83":{"caption":"GW-Werkfeuerwehr","credits":15000,"staff":{"min":1,"max":9,"training":{"Feuerwehr":{"werkfeuerwehr":{"all":true}}}},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":9},"84":{"caption":"ULF mit Löscharm","credits":20000,"staff":{"min":1,"max":3,"training":{"Feuerwehr":{"werkfeuerwehr":{"all":true}}}},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3,"waterTank":5000,"foamTank":3000,"canBeRefit":true},"85":{"caption":"TM 50","credits":20000,"staff":{"min":1,"max":3,"training":{"Feuerwehr":{"werkfeuerwehr":{"all":true}}}},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3},"86":{"caption":"Turbolöscher","credits":12500,"staff":{"min":1,"max":3,"training":{"Feuerwehr":{"werkfeuerwehr":{"all":true}}}},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3},"87":{"caption":"TLF 4000","credits":5000,"staff":{"min":1,"max":3},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3,"waterTank":4000,"pumpCapacity":2000,"foamTank":500},"88":{"caption":"KLF","credits":5000,"staff":{"min":1,"max":6},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":6,"waterTank":500,"pumpCapacity":1000,"foamTank":150,"canBeRefit":true},"89":{"caption":"MLF","credits":5000,"staff":{"min":1,"max":6},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":6,"waterTank":1000,"pumpCapacity":1000,"foamTank":150,"canBeRefit":true},"90":{"caption":"HLF 10","credits":20000,"staff":{"min":1,"max":9},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":9,"waterTank":1000,"pumpCapacity":1000,"foamTank":150,"canBeRefit":true},"91":{"caption":"Rettungshundefahrzeug","credits":25000,"staff":{"min":4,"max":5,"training":{"Rettungsdienst":{"seg_rescue_dogs":{"all":true}}}},"possibleBuildings":[12,21],"minPersonnel":4,"maxPersonnel":5},"92":{"caption":"Anh Hund","credits":6000,"staff":{"min":0,"max":0,"training":{"THW":{"thw_rescue_dogs":{"min":4}}}},"possibleBuildings":[9],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[93]},"93":{"caption":"MTW-O","credits":19000,"staff":{"min":4,"max":5},"possibleBuildings":[9],"minPersonnel":4,"maxPersonnel":5},"94":{"caption":"DHuFüKW","credits":15000,"staff":{"min":1,"max":2,"training":{"Polizei":{"k9":{"all":true}}}},"possibleBuildings":[6,11,17,19],"minPersonnel":1,"maxPersonnel":2},"95":{"caption":"Polizeimotorrad","credits":3000,"staff":{"min":1,"max":1,"training":{"Polizei":{"police_motorcycle":{"all":true}}}},"possibleBuildings":[6,19],"minPersonnel":1,"maxPersonnel":1},"96":{"caption":"Außenlastbehälter (allgemein)","credits":50000,"staff":{"min":0,"max":0,"training":{"Polizei":{"police_firefighting":{"all":true}}}},"possibleBuildings":[13],"minPersonnel":0,"maxPersonnel":0,"waterTank":1000,"isTrailer":true,"tractiveVehicles":[61,156]},"97":{"caption":"ITW","credits":30000,"staff":{"min":3,"max":3,"training":{"Feuerwehr":{"notarzt":{"min":1},"intensive_care":{"min":2}},"Rettungsdienst":{"notarzt":{"min":1},"intensive_care":{"min":2}}}},"possibleBuildings":[0,2,25,18,20],"minPersonnel":3,"maxPersonnel":3},"98":{"caption":"Zivilstreifenwagen","credits":5000,"staff":{"min":1,"max":2,"training":{"Polizei":{"criminal_investigation":{"all":true}}}},"possibleBuildings":[6,19],"minPersonnel":1,"maxPersonnel":2},"100":{"caption":"MLW 4","credits":15000,"staff":{"min":1,"max":7,"training":{"THW":{"water_damage_pump":{"all":true}}}},"possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":7},"101":{"caption":"Anh SwPu","credits":15000,"staff":{"min":0,"max":0,"training":{"THW":{"water_damage_pump":{"min":1}}}},"possibleBuildings":[9],"minPersonnel":0,"maxPersonnel":0,"pumpCapacity":15000,"isTrailer":true,"tractiveVehicles":[100,123]},"102":{"caption":"Anh 7","credits":15000,"staff":{"min":0,"max":0,"training":{"THW":{"water_damage_pump":{"min":1}}}},"possibleBuildings":[9],"minPersonnel":0,"maxPersonnel":0,"pumpCapacity":12400,"isTrailer":true,"tractiveVehicles":[100,123]},"103":{"caption":"FuStW (DGL)","credits":25000,"staff":{"min":1,"max":2,"training":{"Polizei":{"police_service_group_leader":{"min":1}}}},"possibleBuildings":[6,19],"minPersonnel":1,"maxPersonnel":2},"104":{"caption":"GW-L1","credits":8000,"staff":{"min":1,"max":6},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":6},"105":{"caption":"GW-L2","credits":12000,"staff":{"min":1,"max":6},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":6},"106":{"caption":"MTF-L","credits":4000,"staff":{"min":1,"max":6},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":6},"107":{"caption":"LF-L","credits":9000,"staff":{"min":1,"max":9},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":9,"waterTank":2000,"pumpCapacity":2000,"foamTank":150,"canBeRefit":true},"108":{"caption":"AB-L","credits":7000,"staff":{"min":0,"max":0},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[46]},"109":{"caption":"MzGW SB","credits":15000,"staff":{"min":1,"max":9,"training":{"THW":{"heavy_rescue":{"all":true}}}},"possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":9},"110":{"caption":"NEA50","credits":10000,"staff":{"min":0,"max":0},"possibleBuildings":[9],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[41]},"111":{"caption":"NEA50","credits":10000,"staff":{"min":0,"max":0},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[1,4,6,8,9,15,16,18,21,22,27,46,53,83,90,104,105]},"112":{"caption":"NEA200","credits":50000,"staff":{"min":0,"max":0,"training":{"THW":{"thw_energy_supply":{"min":1}}}},"possibleBuildings":[9],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[122]},"113":{"caption":"NEA200","credits":50000,"staff":{"min":0,"max":0,"training":{"Feuerwehr":{"energy_supply":{"min":1}}}},"possibleBuildings":[0],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[1,4,6,8,9,15,16,18,21,22,27,46,53,90,104,105]},"114":{"caption":"GW-Lüfter","credits":25000,"staff":{"min":1,"max":2},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":2},"115":{"caption":"Anh Lüfter","credits":10000,"staff":{"min":0,"max":0},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[1,4,5,6,8,9,15,16,18,21,22,27,46,53,83,90,104,105]},"116":{"caption":"AB-Lüfter","credits":7000,"staff":{"min":0,"max":0},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[46]},"117":{"caption":"AB-Tank","credits":4000,"staff":{"min":0,"max":0},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"waterTank":10000,"isTrailer":true,"tractiveVehicles":[46]},"118":{"caption":"Kleintankwagen","credits":10000,"staff":{"min":1,"max":3},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3,"waterTank":10000},"119":{"caption":"AB-Lösch","credits":8000,"staff":{"min":0,"max":0},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"waterTank":8000,"isTrailer":true,"tractiveVehicles":[46],"canBeRefit":true},"120":{"caption":"Tankwagen","credits":15000,"staff":{"min":1,"max":3},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3,"waterTank":20000},"121":{"caption":"GTLF","credits":10000,"staff":{"min":1,"max":3},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3,"waterTank":10000,"foamTank":1500,"canBeRefit":true},"122":{"caption":"LKW 7 Lbw (FGr E)","credits":15000,"staff":{"min":1,"max":3},"possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":3},"123":{"caption":"LKW 7 Lbw (FGr WP)","credits":15000,"staff":{"min":1,"max":3},"possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":3},"124":{"caption":"MTW-OV","credits":15000,"staff":{"min":1,"max":7},"possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":7},"125":{"caption":"MTW-Tr UL","credits":10000,"staff":{"min":4,"max":4,"training":{"THW":{"thw_drone":{"all":true}}}},"possibleBuildings":[9],"minPersonnel":4,"maxPersonnel":4},"126":{"caption":"MTF Drohne","credits":10000,"staff":{"min":4,"max":5,"training":{"Feuerwehr":{"fire_drone":{"min":4}}}},"possibleBuildings":[0,18],"minPersonnel":4,"maxPersonnel":5},"127":{"caption":"GW-UAS","credits":10000,"staff":{"min":4,"max":4,"training":{"Rettungsdienst":{"seg_drone":{"all":true}}}},"possibleBuildings":[12],"minPersonnel":4,"maxPersonnel":4},"128":{"caption":"ELW Drohne","credits":20000,"staff":{"min":4,"max":5,"training":{"Feuerwehr":{"fire_drone":{"all":true}}}},"possibleBuildings":[0,18],"minPersonnel":4,"maxPersonnel":5},"129":{"caption":"ELW 2 Drohne","credits":35000,"staff":{"min":4,"max":6,"training":{"Feuerwehr":{"elw2":{"all":true},"fire_drone":{"all":true}}}},"possibleBuildings":[0,18],"minPersonnel":4,"maxPersonnel":6},"130":{"caption":"GW-Bt","credits":35000,"staff":{"min":3,"max":3,"training":{"Rettungsdienst":{"care_service_equipment":{"min":2},"care_service":{"min":1}}}},"possibleBuildings":[12],"minPersonnel":3,"maxPersonnel":3},"131":{"caption":"Bt-Kombi","credits":25000,"staff":{"min":1,"max":9,"training":{"Rettungsdienst":{"care_service":{"all":true}}}},"possibleBuildings":[12],"minPersonnel":1,"maxPersonnel":9},"132":{"caption":"FKH","credits":20000,"staff":{"min":0,"max":0},"possibleBuildings":[12],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[133]},"133":{"caption":"Bt LKW","credits":15000,"staff":{"min":3,"max":3,"training":{"Rettungsdienst":{"care_service_equipment":{"min":2},"care_service":{"min":1}}}},"possibleBuildings":[12],"minPersonnel":3,"maxPersonnel":3},"134":{"caption":"Pferdetransporter klein","credits":20000,"staff":{"min":2,"max":4,"training":{"Polizei":{"police_horse":{"min":2}}}},"possibleBuildings":[11,24],"minPersonnel":2,"maxPersonnel":4},"135":{"caption":"Pferdetransporter groß","credits":120000,"staff":{"min":2,"max":2,"training":{"Polizei":{"police_horse":{"min":0}}},"trainingAtScene":4},"possibleBuildings":[11,24],"minPersonnel":2,"maxPersonnel":2},"136":{"caption":"Anh Pferdetransport","credits":15000,"staff":{"min":0,"max":0,"training":{"Polizei":{"police_horse":{"min":0}}},"trainingAtScene":2},"possibleBuildings":[11,24],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[134,135,137]},"137":{"caption":"Zugfahrzeug Pferdetransport","credits":5000,"staff":{"min":1,"max":6},"possibleBuildings":[11,24],"minPersonnel":1,"maxPersonnel":6},"138":{"caption":"GW-Verpflegung","credits":20000,"staff":{"min":3,"max":6,"training":{"Feuerwehr":{"care_service_equipment":{"min":2},"fire_care_service":{"min":1}}}},"possibleBuildings":[0,18],"minPersonnel":3,"maxPersonnel":6},"139":{"caption":"GW-Küche","credits":35000,"staff":{"min":3,"max":3,"training":{"Feuerwehr":{"care_service_equipment":{"min":2},"fire_care_service":{"min":1}}}},"possibleBuildings":[0,18],"minPersonnel":3,"maxPersonnel":3},"140":{"caption":"MTW-Verpflegung","credits":15000,"staff":{"min":6,"max":6,"training":{"Feuerwehr":{"fire_care_service":{"all":true}}}},"possibleBuildings":[0,18],"minPersonnel":6,"maxPersonnel":6},"141":{"caption":"FKH","credits":10000,"staff":{"min":0,"max":0},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[138]},"142":{"caption":"AB-Küche","credits":7000,"staff":{"min":0,"max":0},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[46]},"143":{"caption":"Anh Schlauch","credits":5000,"staff":{"min":0,"max":0},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[1,4,5,6,8,9,15,16,18,21,22,27,36,37,53,88,89,90,104,105]},"144":{"caption":"FüKW (THW)","credits":15000,"staff":{"min":1,"max":4,"training":{"THW":{"thw_command":{"all":true}}}},"possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":4},"145":{"caption":"FüKomKW","credits":25000,"staff":{"min":1,"max":7,"training":{"THW":{"thw_command":{"all":true}}}},"possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":7},"146":{"caption":"Anh FüLa","credits":10000,"staff":{"min":0,"max":0},"possibleBuildings":[9],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[145]},"147":{"caption":"FmKW","credits":20000,"staff":{"min":1,"max":7,"training":{"THW":{"thw_command":{"all":true}}}},"possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":7},"148":{"caption":"MTW-FGr K","credits":20000,"staff":{"min":4,"max":4,"training":{"THW":{"thw_command":{"all":true}}}},"possibleBuildings":[9],"minPersonnel":4,"maxPersonnel":4},"149":{"caption":"GW-Bergrettung (NEF)","credits":25000,"staff":{"min":3,"max":6,"training":{"Rettungsdienst":{"notarzt":{"min":1}}}},"possibleBuildings":[25],"minPersonnel":3,"maxPersonnel":6},"150":{"caption":"GW-Bergrettung","credits":15000,"staff":{"min":3,"max":6},"possibleBuildings":[25],"minPersonnel":3,"maxPersonnel":6},"151":{"caption":"ELW Bergrettung","credits":25000,"staff":{"min":1,"max":3,"training":{"Rettungsdienst":{"mountain_command":{"all":true}}}},"possibleBuildings":[25],"minPersonnel":1,"maxPersonnel":3},"152":{"caption":"ATV","credits":5000,"staff":{"min":1,"max":1},"possibleBuildings":[25],"minPersonnel":1,"maxPersonnel":1},"153":{"caption":"Hundestaffel (Bergrettung)","credits":25000,"staff":{"min":4,"max":5,"training":{"Rettungsdienst":{"seg_rescue_dogs":{"all":true}}}},"possibleBuildings":[25],"minPersonnel":4,"maxPersonnel":5},"154":{"caption":"Schneefahrzeug","credits":10000,"staff":{"min":1,"max":1},"possibleBuildings":[25],"minPersonnel":1,"maxPersonnel":1},"155":{"caption":"Anh Höhenrettung (Bergrettung)","credits":10000,"staff":{"min":0,"max":0,"training":{"Rettungsdienst":{"mountain_height_rescue":{"min":4}}}},"possibleBuildings":[25],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[149,150]},"156":{"caption":"Polizeihubschrauber mit verbauter Winde","credits":400000,"staff":{"min":1,"max":3,"training":{"Polizei":{"police_helicopter_lift":{"min":1},"polizeihubschrauber":{"min":1}}}},"possibleBuildings":[13],"minPersonnel":1,"maxPersonnel":3},"157":{"caption":"RTH Winde","credits":400000,"staff":{"min":2,"max":2,"training":{"Rettungsdienst":{"notarzt":{"min":1},"rescue_helicopter_lift":{"min":1}}}},"possibleBuildings":[5],"minPersonnel":2,"maxPersonnel":2},"158":{"caption":"GW-Höhenrettung (Bergrettung)","credits":25000,"staff":{"min":4,"max":4,"training":{"Rettungsdienst":{"mountain_height_rescue":{"all":true}}}},"possibleBuildings":[25],"minPersonnel":4,"maxPersonnel":4},"159":{"caption":"Seenotrettungskreuzer","credits":75000,"staff":{"min":4,"max":9,"training":{"Wasserrettung":{"coastal_rescue":{"all":true}}}},"possibleBuildings":[26],"minPersonnel":4,"maxPersonnel":9},"160":{"caption":"Seenotrettungsboot","credits":50000,"staff":{"min":1,"max":2},"possibleBuildings":[26],"minPersonnel":1,"maxPersonnel":2},"161":{"caption":"Hubschrauber (Seenotrettung)","credits":400000,"staff":{"min":3,"max":4,"training":{"Wasserrettung":{"coastal_helicopter":{"min":1},"coastal_helicopter_lift":{"min":1},"emergency_paramedic_water_rescue":{"min":1}}}},"possibleBuildings":[28],"minPersonnel":3,"maxPersonnel":4},"162":{"caption":"RW-Schiene","credits":18500,"staff":{"min":1,"max":3,"training":{"Feuerwehr":{"railway_fire":{"all":true}}}},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3},"163":{"caption":"HLF Schiene","credits":30000,"staff":{"min":1,"max":9,"training":{"Feuerwehr":{"railway_fire":{"all":true}}}},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":9,"waterTank":1460,"pumpCapacity":2400,"foamTank":150,"canBeRefit":true},"164":{"caption":"AB-Schiene","credits":7000,"staff":{"min":0,"max":0},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[46]},"165":{"caption":"LauKw","credits":32000,"staff":{"min":5,"max":5,"training":{"Polizei":{"police_speaker_operator":{"all":true}}}},"possibleBuildings":[11],"minPersonnel":5,"maxPersonnel":5},"166":{"caption":"PTLF 4000","credits":10000,"staff":{"min":1,"max":2},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":2,"waterTank":4000,"pumpCapacity":2000,"foamTank":1000,"canBeRefit":true},"167":{"caption":"SLF","credits":10000,"staff":{"min":1,"max":2},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":2,"waterTank":3500,"foamTank":5000,"canBeRefit":true},"168":{"caption":"Anh Sonderlöschmittel","credits":5000,"staff":{"min":0,"max":0},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"foamTank":250,"isTrailer":true,"tractiveVehicles":[1,4,6,8,9,15,16,18,21,22,27,36,37,53,88,89,90,104,105],"canBeRefit":true},"169":{"caption":"AB-Sonderlöschmittel","credits":6000,"staff":{"min":0,"max":0},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"foamTank":10000,"isTrailer":true,"tractiveVehicles":[46],"canBeRefit":true},"170":{"caption":"AB-Wasser/Schaum","credits":6000,"staff":{"min":0,"max":0},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"waterTank":3000,"foamTank":5000,"isTrailer":true,"tractiveVehicles":[46],"canBeRefit":true},"171":{"caption":"GW-TeSi","credits":35000,"staff":{"min":1,"max":5,"training":{"Rettungsdienst":{"disaster_response_technology":{"all":true}}}},"possibleBuildings":[12],"minPersonnel":1,"maxPersonnel":5},"172":{"caption":"LKW Technik (Notstrom)","credits":30000,"staff":{"min":2,"max":6,"training":{"Rettungsdienst":{"disaster_response_technology":{"min":1}}}},"possibleBuildings":[12],"minPersonnel":2,"maxPersonnel":6},"173":{"caption":"MTW-TeSi","credits":20000,"staff":{"min":1,"max":7,"training":{"Rettungsdienst":{"disaster_response_technology":{"min":1}}}},"possibleBuildings":[12],"minPersonnel":1,"maxPersonnel":7},"174":{"caption":"Anh TeSi","credits":10000,"staff":{"min":0,"max":0,"training":{"Rettungsdienst":{"disaster_response_technology":{"min":2}}}},"possibleBuildings":[12],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[171,173]},"175":{"caption":"Anh NEA 50","credits":10000,"staff":{"min":0,"max":0,"training":{"Rettungsdienst":{"disaster_response_technology":{"min":2}}}},"possibleBuildings":[12],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[172]},"176":{"caption":"LKW 7 Lbw (FGr Log-V)","credits":15000,"staff":{"min":3,"max":3,"training":{"THW":{"care_service_equipment":{"min":2},"thw_care_service":{"min":1}}}},"possibleBuildings":[9],"minPersonnel":3,"maxPersonnel":3},"177":{"caption":"MTW-FGr Log-V","credits":2500,"staff":{"min":5,"max":5,"training":{"THW":{"thw_care_service":{"all":true}}}},"possibleBuildings":[9],"minPersonnel":5,"maxPersonnel":5},"178":{"caption":"Anh 12 Lbw (FGr Log-V)","credits":5000,"staff":{"min":0,"max":0},"possibleBuildings":[9],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[176]},"179":{"caption":"AB-NEA50","credits":5000,"staff":{"min":0,"max":0},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[46]},"180":{"caption":"AB-NEA200","credits":8000,"staff":{"min":0,"max":0,"training":{"Feuerwehr":{"energy_supply":{"min":1}}}},"possibleBuildings":[0],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[46]},"181":{"caption":"MzGW (FGr BrB)","credits":15000,"staff":{"min":6,"max":9,"training":{"THW":{"thw_bridge_construction":{"all":true}}}},"possibleBuildings":[9],"minPersonnel":6,"maxPersonnel":9},"182":{"caption":"Mobilkran","credits":30000,"staff":{"min":1,"max":1,"training":{"THW":{"thw_bridge_construction_crane":{"all":true}}}},"possibleBuildings":[9],"minPersonnel":1,"maxPersonnel":1},"183":{"caption":"Anh Plattform (FGr BrB)","credits":6000,"staff":{"min":0,"max":0,"training":{"THW":{"thw_bridge_construction":{"min":6}}}},"possibleBuildings":[9],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[181]},"184":{"caption":"FuStW (AP)","credits":12500,"staff":{"min":2,"max":2,"training":{"Polizei":{"highway_police":{"all":true}}}},"possibleBuildings":[6,29,19],"minPersonnel":2,"maxPersonnel":2},"185":{"caption":"GW-Tierrettung","credits":15000,"staff":{"min":2,"max":6},"possibleBuildings":[0,18],"minPersonnel":2,"maxPersonnel":6},"186":{"caption":"Anh Tierrettung","credits":6500,"staff":{"min":0,"max":0},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"isTrailer":true,"tractiveVehicles":[1,4,5,6,8,9,15,16,18,21,22,27,36,37,53,88,89,90,104,105,185]},"187":{"caption":"TLF 3000 W","credits":5000,"staff":{"min":1,"max":3,"training":{"Feuerwehr":{"wildfire":{"all":true}}}},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3,"waterTank":3000,"pumpCapacity":2000,"foamTank":150,"canBeRefit":true},"188":{"caption":"TLF 5000 W","credits":5000,"staff":{"min":1,"max":3,"training":{"Feuerwehr":{"wildfire":{"all":true}}}},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3,"waterTank":5000,"pumpCapacity":2000,"foamTank":500,"canBeRefit":true},"189":{"caption":"GTLF 10000 W","credits":10000,"staff":{"min":1,"max":3,"training":{"Feuerwehr":{"wildfire":{"all":true}}}},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3,"waterTank":10000,"pumpCapacity":2000,"foamTank":1000,"canBeRefit":true},"190":{"caption":"GW-Waldbrand","credits":20000,"staff":{"min":1,"max":3,"training":{"Feuerwehr":{"wildfire":{"all":true}}}},"possibleBuildings":[0,18],"minPersonnel":1,"maxPersonnel":3,"waterTank":500,"pumpCapacity":500,"foamTank":50,"canBeRefit":true},"191":{"caption":"Anh Waldbrand","credits":15000,"staff":{"min":0,"max":0,"training":{"Feuerwehr":{"wildfire":{"min":1}}}},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"waterTank":500,"pumpCapacity":500,"foamTank":50,"isTrailer":true,"tractiveVehicles":[11,104,105,106,107,190],"canBeRefit":true},"192":{"caption":"AB-Waldbrand","credits":6000,"staff":{"min":0,"max":0,"training":{"Feuerwehr":{"wildfire":{"min":1}}}},"possibleBuildings":[0,18],"minPersonnel":0,"maxPersonnel":0,"pumpCapacity":500,"isTrailer":true,"tractiveVehicles":[46],"canBeRefit":true},"193":{"caption":"ITH","credits":400000,"staff":{"min":3,"max":4,"training":{"Rettungsdienst":{"notarzt":{"min":1},"intensive_care":{"min":2}}}},"possibleBuildings":[5],"minPersonnel":3,"maxPersonnel":4}},"schoolings":{"Feuerwehr":[{"key":"gw_messtechnik","caption":"GW-Messtechnik Lehrgang","staffList":"GW-Messtechnik","duration":"3 Tage"},{"key":"gw_gefahrgut","caption":"GW-Gefahrgut Lehrgang","staffList":"GW-Gefahrgut","duration":"3 Tage"},{"key":"gw_hoehenrettung","caption":"Höhenrettung Lehrgang","staffList":"GW-Höhenrettung","duration":"4 Tage"},{"key":"elw2","caption":"ELW 2 Lehrgang","staffList":"ELW 2","duration":"7 Tage"},{"key":"wechsellader","caption":"Wechsellader Lehrgang","staffList":"Wechsellader","duration":"2 Tage"},{"key":"dekon_p","caption":"Dekon-P Lehrgang","staffList":"Dekon-P","duration":"3 Tage"},{"key":"fwk","caption":"Feuerwehrkran Lehrgang","staffList":"Feuerwehrkran","duration":"3 Tage"},{"key":"gw_wasserrettung","caption":"GW-Wasserrettung Lehrgang","staffList":"GW-Wasserrettung","duration":"3 Tage"},{"key":"gw_taucher","caption":"GW-Taucher Lehrgang","staffList":"GW-Taucher","duration":"5 Tage"},{"key":"notarzt","caption":"Notarzt-Ausbildung","staffList":"Notarzt","duration":"7 Tage"},{"key":"arff","caption":"Flugfeldlöschfahrzeug-Ausbildung","staffList":"Flugfeldlöschfahrzeug","duration":"7 Tage"},{"key":"rettungstreppe","caption":"Rettungstreppen-Ausbildung","staffList":"Rettungstreppe","duration":"2 Tage"},{"key":"werkfeuerwehr","caption":"Werkfeuerwehr-Ausbildung","staffList":"Werkfeuerwehr","duration":"2 Tage"},{"key":"intensive_care","caption":"Intensivpflege","staffList":"Intensivpflege","duration":"3 Tage"},{"key":"energy_supply","caption":"NEA200 Fortbildung","staffList":"NEA200","duration":"7 Tage"},{"key":"fire_drone","caption":"Drohnen-Schulung","staffList":"Drohnen-Schulung","duration":"3 Tage"},{"key":"fire_care_service","caption":"Feuerwehr-Verpflegungseinheit","staffList":"Feuerwehr-Verpflegungseinheit","duration":"3 Tage"},{"key":"care_service_equipment","caption":"Verpflegungshelfer","staffList":"Verpflegungshelfer","duration":"3 Tage"},{"key":"railway_fire","caption":"Bahnrettung","staffList":"Bahnrettung","duration":"3 Tage"},{"key":"wildfire","caption":"Wald- und Vegetationsbrandbekämpfung","staffList":"Wald- und Vegetationsbrandbekämpfung","duration":"1 Tag"}],"Polizei":[{"key":"police_einsatzleiter","caption":"Zugführer (leBefKw)","staffList":"Zugführer (leBefKw)","duration":"7 Tage"},{"key":"police_fukw","caption":"Hundertschaftsführer (FüKW)","staffList":"Hundertschaftsführer (FüKW)","duration":"7 Tage"},{"key":"polizeihubschrauber","caption":"Polizeihubschrauber","staffList":"Polizeihubschrauber","duration":"7 Tage"},{"key":"police_wasserwerfer","caption":"Wasserwerfer","staffList":"Wasserwerfer","duration":"7 Tage"},{"key":"police_sek","caption":"SEK","staffList":"SEK","duration":"7 Tage"},{"key":"police_mek","caption":"MEK","staffList":"MEK","duration":"7 Tage"},{"key":"k9","caption":"Hundeführer (Schutzhund)","staffList":"Hundeführer (Schutzhund)","duration":"7 Tage"},{"key":"police_motorcycle","caption":"Motorradstaffel","staffList":"Motorradstaffel","duration":"3 Tage"},{"key":"police_firefighting","caption":"Brandbekämpfung","staffList":"Brandbekämpfung","duration":"3 Tage"},{"key":"criminal_investigation","caption":"Kriminalpolizei","staffList":"Kriminalpolizist","duration":"7 Tage"},{"key":"police_service_group_leader","caption":"Dienstgruppenleitung","staffList":"Dienstgruppenleitung","duration":"7 Tage"},{"key":"police_horse","caption":"Reiterstaffel","staffList":"Reiterstaffel","duration":"3 Tage"},{"key":"police_helicopter_lift","caption":"Windenoperator","staffList":"Windenoperator","duration":"5 Tage"},{"key":"police_speaker_operator","caption":"Lautsprecheroperator","staffList":"Lautsprecheroperator","duration":"3 Tage"},{"key":"highway_police","caption":"Autobahnpolizei","staffList":"Autobahnpolizei","duration":"3 Tage"}],"Rettungsdienst":[{"key":"notarzt","caption":"Notarzt-Ausbildung","staffList":"Notarzt","duration":"7 Tage"},{"key":"lna","caption":"LNA-Ausbildung","staffList":"LNA","duration":"9 Tage"},{"key":"orgl","caption":"OrgL-Ausbildung","staffList":"OrgL","duration":"11 Tage"},{"key":"seg_elw","caption":"SEG - Einsatzleitung","staffList":"Einsatzleitung (SEG)","duration":"4 Tage"},{"key":"seg_gw_san","caption":"SEG - GW-San","staffList":"GW-San","duration":"3 Tage"},{"key":"gw_wasserrettung","caption":"GW-Wasserrettung Lehrgang","staffList":"GW-Wasserrettung","duration":"3 Tage"},{"key":"gw_taucher","caption":"GW-Taucher Lehrgang","staffList":"GW-Taucher","duration":"5 Tage"},{"key":"seg_rescue_dogs","caption":"Rettungshundeführer","staffList":"Rettungshundeführer","duration":"5 Tage"},{"key":"intensive_care","caption":"Intensivpflege","staffList":"Intensivpflege","duration":"3 Tage"},{"key":"seg_drone","caption":"Drohnenoperator","staffList":"Drohnenoperator","duration":"3 Tage"},{"key":"care_service","caption":"Betreuungsdienst","staffList":"Betreuungshelfer","duration":"3 Tage"},{"key":"care_service_equipment","caption":"Verpflegungshelfer","staffList":"Verpflegungshelfer","duration":"3 Tage"},{"key":"mountain_height_rescue","caption":"Höhenretter","staffList":"Höhenretter","duration":"5 Tage"},{"key":"rescue_helicopter_lift","caption":"Windenoperator","staffList":"Windenoperator","duration":"5 Tage"},{"key":"mountain_command","caption":"Einsatzleiter Bergrettung","staffList":"EL Bergrettung","duration":"5 Tage"},{"key":"disaster_response_technology","caption":"Technik und Sicherheit","staffList":"SEG - Technik und Sicherheit","duration":"5 Tage"}],"THW":[{"key":"thw_zugtrupp","caption":"Zugtrupp","staffList":"Zugtrupp","duration":"7 Tage"},{"key":"thw_raumen","caption":"Fachgruppe Räumen","staffList":"Fachgruppe Räumen","duration":"7 Tage"},{"key":"gw_wasserrettung","caption":"Fachgruppe Wassergefahren","staffList":"GW-Wasserrettung","duration":"3 Tage"},{"key":"gw_taucher","caption":"Fachgruppe Bergungstaucher","staffList":"GW-Taucher","duration":"5 Tage"},{"key":"thw_rescue_dogs","caption":"Fachgruppe Rettungshundeführer","staffList":"Rettungshundeführer (THW)","duration":"5 Tage"},{"key":"water_damage_pump","caption":"Fachgruppe Wasserschaden/Pumpen","staffList":"Fachgruppe Wasserschaden/Pumpen","duration":"7 Tage"},{"key":"heavy_rescue","caption":"Fachgruppe Schwere Bergung","staffList":"FGr SB","duration":"7 Tage"},{"key":"thw_energy_supply","caption":"Fachgruppe Elektroversorgung","staffList":"FGr E","duration":"7 Tage"},{"key":"thw_drone","caption":"Trupp Unbemannte Luftfahrtsysteme","staffList":"Tr UL","duration":"3 Tage"},{"key":"thw_command","caption":"Fachzug Führung und Kommunikation","staffList":"Fachzug Führung und Kommunikation","duration":"7 Tage"},{"key":"thw_care_service","caption":"Logistik-Verpflegung","staffList":"Logistik-Verpflegung","duration":"3 Tage"},{"key":"care_service_equipment","caption":"Verpflegungshelfer","staffList":"Verpflegungshelfer","duration":"3 Tage"},{"key":"thw_bridge_construction","caption":"Fachgruppe Brückenbau","staffList":"Fachgruppe Brückenbau","duration":"3 Tage"},{"key":"thw_bridge_construction_crane","caption":"Kranführer","staffList":"Kranführer","duration":"3 Tage"}],"Wasserrettung":[{"key":"coastal_rescue","caption":"Seenotretter","staffList":"Seenotretter","duration":"5 Tage"},{"key":"coastal_helicopter","caption":"Hubschrauberpilot (Seenotrettung)","staffList":"Hubschrauberpilot (Seenotrettung)","duration":"5 Tage"},{"key":"coastal_helicopter_lift","caption":"Windenoperator","staffList":"Windenoperator","duration":"5 Tage"},{"key":"emergency_paramedic_water_rescue","caption":"Wasserrettungsausbildung für Notfallsanitäter","staffList":"Notfallsanitäter mit Wasserrettungsausbildung","duration":"7 Tage"}]}};
     // ---------------------------------------------------------------
     // Credits-Info in der Kopfleiste (Ersatz für LSSM „creditsextension“)
     // Nur Anzeige: Gesamt verdient, nächster Dienstgrad, Toplisten-Platz, Verbandskasse.
@@ -9664,6 +9756,7 @@ details.lwp-da-sec summary{cursor:pointer}
             <select class="form-control input-sm" data-lwp-ally style="width:auto;height:24px;padding:0 4px" title="Nur Verbandseinsätze filtern (eigene bleiben immer sichtbar)">
               <option value="">🤝 Verband: alle</option><option value="ohne">🤝 Verband: ohne mich</option><option value="5000">🤝 Verband: ab 5.000</option><option value="10000">🤝 Verband: ab 10.000</option><option value="20000">🤝 Verband: ab 20.000</option></select>
             <button type="button" class="btn btn-xs btn-default" data-lwp-swsig title="Ton bei neuem Sprechwunsch (Browser-Meldung, wenn der Tab im Hintergrund ist)"></button>
+            ${missionSignalSelect()}
             <button type="button" class="btn btn-xs btn-default" data-lwp-head></button>`;
         root.insertAdjacentElement('beforebegin', bar);
         const sel = bar.querySelector('select');
@@ -9699,7 +9792,8 @@ details.lwp-da-sec summary{cursor:pointer}
         };
         headBtn.addEventListener('click', () => { cfg.head = !cfg.head; save(); applyHead(); });
         const sig = bar.querySelector('[data-lwp-swsig]');
-        const applySig = () => { const on = swSignalCfg().on; sig.textContent = on ? '🔔 Ton' : '🔕 Ton'; sig.classList.toggle('active', on); sig.setAttribute('aria-pressed', String(on)); };
+        const applySig = () => { const on = swSignalCfg().on; sig.textContent = on ? '🔔 Sprechwunsch' : '🔕 Sprechwunsch'; sig.classList.toggle('active', on); sig.setAttribute('aria-pressed', String(on)); };
+        bar.querySelector('[data-lwp-msig]').addEventListener('change', (ev) => missionSignalSet(ev.target.value));
         applySig();
         sig.addEventListener('click', () => { swSignalToggle(); applySig(); });
 
@@ -9727,7 +9821,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 const miss = e.querySelector(`#mission_missing_${id}`);
                 const hot = cdHot(cd, miss ? miss.textContent : '');
                 e.classList.toggle('lwp-cd-hot', hot);
-                const txt = [hot && `⏰ ${fmtSec(cd)} – es fehlt noch`, cr && `💰 ${cr.toLocaleString('de-DE')}`, eta > 0 && `⏱ ~${eta} Min.`, pat && `🩺 ${pat}`, pri && `⛓️ ${pri}`].filter(Boolean).join(' · ');
+                const txt = [missionSourceOf(e) === 'event' && '🎪 Großeinsatz', hot && `⏰ ${fmtSec(cd)} – es fehlt noch`, cr && `💰 ${cr.toLocaleString('de-DE')}`, eta > 0 && `⏱ ~${eta} Min.`, pat && `🩺 ${pat}`, pri && `⛓️ ${pri}`].filter(Boolean).join(' · ');
                 let tag = e.querySelector('.lwp-cl');
                 const cap = e.querySelector(`#mission_caption_${id}`);
                 if (cap) callCaption(cap, id, cfg.compact);
@@ -9800,6 +9894,15 @@ details.lwp-da-sec summary{cursor:pointer}
                 const s = document.createElement('small');
                 s.style.cssText = 'color:#888;display:block';
                 s.textContent = c.caption;
+                a.insertAdjacentElement('afterend', s);
+            }
+            const delay = Number(v.alarm_delay) || 0;
+            if (delay > 0) {
+                const s = document.createElement('small');
+                s.className = 'lwp-delay';
+                s.style.cssText = 'display:block;font-weight:bold';
+                s.textContent = `⏱️ +${delay} s`;
+                s.title = `Ausrückeverzögerung: fährt ${delay} Sekunden später los (Fahrzeug bearbeiten)`;
                 a.insertAdjacentElement('afterend', s);
             }
             // Besatzung nur bei Fahrzeugen mit Pflichtausbildung: alle anderen besetzt das Spiel selbst aus der Wache
@@ -10237,7 +10340,7 @@ details.lwp-da-sec summary{cursor:pointer}
         const by = new Map();
         for (const r of list || []) {
             const end = vbTime(r.finish_time);
-            if (!(r.open_spaces > 0) || (end && end < now)) continue;
+            if (!courseJoinable(r) || (end && end < now)) continue; // läuft schon = keine Anmeldung mehr (bis v0.65 mitgezählt)
             const g = by.get(r.education_title) || { title: r.education_title, key: vbCourseKey(catalog, r.education_title), open: 0, rooms: [], end: null };
             g.open += r.open_spaces;
             g.rooms.push({ id: r.id, open: r.open_spaces, end, school: (schoolNames || {})[r.building_id] || `Schule ${r.building_id}` });
@@ -10338,14 +10441,13 @@ details.lwp-da-sec summary{cursor:pointer}
         return `<div class="lwp-scroll">
             <div class="lwp-toolbar"><span>Stand ${esc(fmtDate(ov.vb.at))} · nur Anzeige, anmelden/ausbauen machst du im Spiel</span>
                 <button class="btn btn-default btn-sm" data-lwp-vbreload style="margin-left:auto">Aktualisieren</button></div>
-            <h5>🎓 Freie Plätze in Verbandslehrgängen</h5>${courses}
-            <h5 style="margin-top:14px">🏥 Verbands-Krankenhäuser</h5>${khs}</div>`;
+            ${section('vb-kurse', '🎓 Freie Plätze in Verbandslehrgängen', courses)}
+            ${section('vb-kh', '🏥 Verbands-Krankenhäuser', khs)}</div>`;
     }
 
     // Sprechwunsch-Seite: ⭐ am empfohlenen Krankenhaus (Spalten über die Überschriften, damit Umstellungen nicht falsch lesen)
-    function initSwHospitalHint() {
+    function swHospitalRows() {
         const tables = [...document.querySelectorAll('table')].filter((t) => t.querySelector('a[id^="btn_approach_"]'));
-        if (!tables.length || document.querySelector('.lwp-sw-best')) return;
         const rows = [];
         tables.forEach((t, ti) => {
             const heads = [...t.querySelectorAll('thead th, tr:first-child th')].map((h) => h.textContent.trim().toLowerCase());
@@ -10363,9 +10465,15 @@ details.lwp-da-sec summary{cursor:pointer}
                 const num = (i) => (i < 0 ? null : Number(String(td[i] || '').replace(/\./g, '').replace(',', '.').match(/[\d.]+/) || NaN));
                 const freeTxt = cBeds < 0 ? '' : String(td[cBeds] || '');
                 const dept = cDept < 0 ? null : /\bja\b/i.test(td[cDept] || '') ? true : /\bnein\b/i.test(td[cDept] || '') ? false : null;
-                rows.push({ key: btn.id, own, dist: num(cDist), free: cBeds < 0 ? 1 : (Number((freeTxt.match(/\d+/) || [0])[0]) || 0), dept, share: cShare < 0 ? 0 : (num(cShare) || 0), t: ti });
+                const dist = num(cDist);
+                rows.push({ key: btn.id, own, dist: Number.isFinite(dist) ? dist : null, free: cBeds < 0 ? 1 : (Number((freeTxt.match(/\d+/) || [0])[0]) || 0), dept, share: cShare < 0 ? 0 : (num(cShare) || 0), t: ti, tr, btn, table: t, name: td[0] || '', freeText: freeTxt });
             }
         });
+        return rows;
+    }
+    function initSwHospitalHint() {
+        const rows = swHospitalRows();
+        if (!rows.length || document.querySelector('.lwp-sw-best')) return;
         const best = swBestHospital(rows);
         if (!best) return;
         const b = document.getElementById(best);
@@ -10475,17 +10583,18 @@ details.lwp-da-sec summary{cursor:pointer}
 
     // --- Sprechwunsch-Signal ---------------------------------------------------
     const swSignalCfg = () => Object.assign({ on: false }, GM_getValue(SW_SIGNAL_KEY, {}));
-    function swBeep() {
+    function swBeep(tones = [660, 880]) {
         try {
             const w = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
             const AC = w.AudioContext || w.webkitAudioContext;
             if (!AC) return;
             const ac = swBeep.ac = swBeep.ac || new AC();
             if (ac.resume) ac.resume();
-            [0, 0.25].forEach((d, i) => {
+            tones.forEach((hz, i) => {
+                const d = i * 0.25;
                 const o = ac.createOscillator();
                 const g = ac.createGain();
-                o.frequency.value = i ? 880 : 660;
+                o.frequency.value = hz;
                 g.gain.value = 0.15;
                 o.connect(g); g.connect(ac.destination);
                 o.start(ac.currentTime + d); o.stop(ac.currentTime + d + 0.18);
@@ -10586,9 +10695,10 @@ details.lwp-da-sec summary{cursor:pointer}
     // Schalter für den Ton (Reiter „Einstellungen“)
     function swSignalHtml() {
         const sw = swSignalCfg().on;
-        return `<h5 style="margin-top:14px">🔔 Sprechwunsch-Signal</h5>
-            ${statusLine(sw ? 'ok' : 'off', `${sw ? 'An' : 'Aus'}: Ton bei neuem Sprechwunsch, Browser-Meldung wenn der Spiel-Tab im Hintergrund ist (nur Hauptseite).`,
-        `<button class="btn btn-default btn-xs" data-lwp-swsignal>${sw ? '🔕 Ausschalten' : '🔔 Einschalten'}</button>`)}`;
+        return section('swsignal', '🔔 Sprechwunsch-Signal', statusLine(sw ? 'ok' : 'off', `${sw ? 'An' : 'Aus'}: Ton bei neuem Sprechwunsch, Browser-Meldung wenn der Spiel-Tab im Hintergrund ist (nur Hauptseite).`,
+        `<button class="btn btn-default btn-xs" data-lwp-swsignal>${sw ? '🔕 Ausschalten' : '🔔 Einschalten'}</button>`))
+            + section('msignal', '🚨 Ton bei neuen Einsätzen', `<p style="margin:6px 0">${missionSignalSelect()}</p><p class="lwp-sub">🎪 = Großeinsätze des Verbands. Nur solange die Hauptseite offen ist. Nach dem Neuladen erlaubt der Browser Ton erst nach deinem ersten Klick auf die Seite.</p>`)
+            + section('kursmeldung', '🎓 Meldung bei neuen Verbandslehrgängen', `<p style="margin:6px 0"><select class="form-control input-sm" data-lwp-coursemode aria-label="Welche Lehrgänge melden" style="width:auto"><option value="">Alle offenen Lehrgänge</option><option value="bedarf"${GM_getValue(COURSE_MODE_KEY, '') === 'bedarf' ? ' selected' : ''}>Nur was mir fehlt</option></select></p>`);
     }
 
     // Einsätze auswerten: häufigste Einsatzarten + AAO-Reihenfolge nach Nutzung (HTML)
@@ -10620,6 +10730,7 @@ details.lwp-da-sec summary{cursor:pointer}
             ['calllist', '📋 Einsatzliste', 'Credits, Restzeit, Stand-Symbole, Sortieren, Kompakt'],
             ['bfilter', '🏠 Gebäudefilter', 'Knöpfe FW, RD, Polizei … über der Wachenliste'],
             ['credits', '📈 Credits-Info', 'Platz, Dienstgrad, Verbandskasse in der Kopfleiste'],
+            ['creditsplit', '⚖️ Credits getrennt', 'zählt eigene, Verbands- und Großeinsätze für den Reiter Credits mit'],
             ['chat', '💬 Chat-Extras', 'Uhrzeit, 🔔 Erwähnung, anklickbare Links'],
             ['notice', '📣 Startmeldung', 'Hinweis nach dem Laden (fertige Lehrgänge, Ausbauten …)'],
             ['mapnotice', '📍 Meldung auf der Karte', 'anklickbar: 🚑 Sprechwünsche und 🔥 Ausbreitungen'],
@@ -10632,6 +10743,7 @@ details.lwp-da-sec summary{cursor:pointer}
             ['care', '🏕️ Betreuung & Verpflegung', 'Bedarf und passende Knöpfe'],
             ['mextra', '🕓 Zusatzangaben', 'Entstehungszeit, Fahrzeugtyp, Zähler der Auswahl'],
             ['arrival', '🏁 Längste Anfahrt', 'wann das letzte gewählte Fahrzeug da ist'],
+            ['patfold', '🤕 Patienten einklappen', 'ab 7 Patienten nur die mit besonderem Bedarf zeigen'],
             ['slf', '⚠️ SLF-Warnung', 'wenn ein AAO-Knopf ein SLF statt eines LF auswählt'],
         ]],
         ['📻 Sprechwünsche & Texte', [
@@ -10639,9 +10751,15 @@ details.lwp-da-sec summary{cursor:pointer}
             ['swchain', '⏭️ Sprechwunsch-Kette', 'öffnet nach deiner Zielwahl das nächste Fahrzeug'],
             ['expchain', '🔥 Ausbreitungs-Kette', 'öffnet nach deinem Alarmieren den nächsten Einsatz mit Ausbreitung'],
             ['swhospital', '⭐ Krankenhaus-Tipp', 'markiert das passende Krankenhaus'],
+            ['targets', '🏥 Ziele sortieren', 'Krankenhäuser und Zellen sortieren und filtern'],
             ['texts', '📝 Textvorlagen', 'Knopf im Chat und bei Nachrichten – abschicken musst du'],
         ]],
+        ['🚒 Wachen', [
+            ['market', '🛒 Fahrzeugmarkt', 'eigene Anzahl zeigen, nicht Kaufbares ausblenden'],
+        ]],
         ['🤝 Verband', [
+            ['newcourses', '🎓 Neue Lehrgänge', 'Meldung auf der Karte, wenn der Verband einen Lehrgang öffnet'],
+            ['coursetools', '🔎 Lehrgänge suchen', 'Suche und Filter auf der Lehrgangsseite'],
             ['activity', '📊 Verbands-Aktivität', 'nur für Verbands-Admins, Co-Admins und Gründer'],
         ]],
     ];
@@ -10726,10 +10844,10 @@ details.lwp-da-sec summary{cursor:pointer}
     // ---- Reiter ----
     function renderEinstellungenTab() {
         const st = GM_getValue(FEAT_KEY, null);
-        const rows = FEATURES.map(([group, list]) => `<tr><th colspan="3">${group}</th></tr>${list.map(([k, name, info]) => {
+        const rows = FEATURES.map(([group, list]) => section(`feat-${list[0][0]}`, `${group} <span class="lwp-sub">${list.filter(([k]) => featOn(k, st)).length} von ${list.length} an</span>`, `<table class="lwp-table">${list.map(([k, name, info]) => {
             const on = featOn(k, st);
             return `<tr><td style="white-space:nowrap"><button type="button" class="btn btn-xs ${on ? 'btn-success' : 'btn-default'}" data-lwp-feat="${k}" aria-pressed="${on}" style="min-width:72px">${on ? '✅ An' : '⏸️ Aus'}</button></td><td><b>${name}</b></td><td class="lwp-sub">${esc(info)}</td></tr>`;
-        }).join('')}`).join('');
+        }).join('')}</table>`)).join('');
         const texts = loadTexts().map((x) => `<div data-lwp-text="${esc(x.id)}" style="margin:0 0 10px">
             <div style="display:flex;gap:6px;margin-bottom:3px"><input type="text" class="form-control input-sm" data-f="title" maxlength="60" placeholder="Name, z. B. Danke" value="${esc(x.title)}">
             <button type="button" class="btn btn-default btn-sm" data-lwp-textdel="${esc(x.id)}">🗑️ Löschen</button></div>
@@ -10737,9 +10855,9 @@ details.lwp-da-sec summary{cursor:pointer}
         return `<div class="lwp-scroll">
             ${ov.featChanged ? statusLine('warn', '<b>Geändert.</b> Wirkt nach dem Neuladen der Spielseite.', '<button type="button" class="btn btn-danger btn-xs" data-lwp-pagereload>🔄 Jetzt neu laden</button>') : ''}
             <p class="lwp-sub" style="margin:8px 0">Gilt nur für dieses Gerät. Ausschalten löscht keine Daten.</p>
-            <table class="lwp-table">${rows}</table>
+            ${rows}
             ${swSignalHtml()}
-            <p style="margin:10px 0">🚨 ${aaoSwapSelect()}</p>
+            ${section('aaoswap', '🚨 AAO-Wechsel', `<p style="margin:6px 0">${aaoSwapSelect()}</p>`)}
             ${section('texts', `📝 Textvorlagen (${loadTexts().length})`, `<p class="lwp-sub">Speichert beim Verlassen des Feldes und gilt auf allen Geräten mit Abgleich. Im Chat wird alles in eine Zeile gesetzt.</p>${texts}
                 <button type="button" class="btn btn-default btn-sm" data-lwp-textadd>➕ Neue Vorlage</button>`)}
         </div>`;
@@ -10772,6 +10890,8 @@ details.lwp-da-sec summary{cursor:pointer}
         return false;
     }
     function einstellungenChange(t) {
+        if (t.matches('[data-lwp-msig]')) { missionSignalSet(t.value); return true; }
+        if (t.matches('[data-lwp-coursemode]')) { GM_setValue(COURSE_MODE_KEY, t.value); return true; }
         const row = t.closest('[data-lwp-text]');
         if (!row || !t.dataset.f) return false;
         setSyncedSetting(TEXTS_KEY, loadTexts().map((x) => (x.id === row.dataset.lwpText ? { ...x, [t.dataset.f]: t.value } : x)));
@@ -10866,7 +10986,7 @@ details.lwp-da-sec summary{cursor:pointer}
         return n;
     }
 
-    const geld = { day: 0, days: {}, week: null, prices: null, type: null, n: 5, err: '', busy: false };
+    const geld = { day: 0, days: {}, week: null, prices: null, type: null, n: 5, err: '', busy: false, premium: null };
     const dayUrl = (d) => `/credits/daily${d ? `?page=${d}` : ''}`;
     const geldText = async (url) => { const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store' }); if (r.ok === false) throw new Error(`HTTP ${r.status}`); return r.text(); };
     async function geldDay(d) {
@@ -10886,6 +11006,10 @@ details.lwp-da-sec summary{cursor:pointer}
     }
     const geldLoad = () => geldRun(async () => {
         await geldDay(geld.day);
+        // „Einnahmen der letzten 7 Tage“ ist eine Premium-Funktion des Spiels → die Wochenansicht nur mit Premium zeigen
+        if (geld.premium === null) {
+            try { geld.premium = (await gameJson('/api/userinfo')).user_premium === true; } catch (e) { geld.premium = null; }
+        }
         if (geld.prices) return;
         const doc = new DOMParser().parseFromString(await geldText('/buildings/new'), 'text/html');
         const p = {};
@@ -10905,13 +11029,13 @@ details.lwp-da-sec summary{cursor:pointer}
         geld.week = all;
     });
 
-    function dailyHtml(rows, week) {
+    function dailyHtml(rows, week, day = 0) {
         const s = dailySummary(rows);
         const m = (n) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${fmtCredits(Math.abs(n))}`;
         const line = (x) => `<tr><td>${esc(x.text)}</td><td class="lwp-right">${x.n}×</td><td class="lwp-right">${m(x.sum)}</td></tr>`;
-        const grp = s.groups.map((g) => `<details><summary style="display:flex;gap:10px;padding:5px 0;cursor:pointer"><span style="flex:1">${DAILY_GROUPS[g.k]} <span class="lwp-sub">${g.n}× · Ø ${fmtCredits(Math.round(Math.abs(g.sum) / Math.max(1, g.n)))}</span></span><b>${m(g.sum)}</b></summary>
-            <table class="lwp-table">${g.items.slice(0, 15).map(line).join('')}${g.items.length > 15 ? `<tr><td colspan="3" class="lwp-sub">… und ${g.items.length - 15} weitere</td></tr>` : ''}</table></details>`).join('');
+        const grp = s.groups.map((g) => section(`geldg-${g.k}`, `<span style="flex:1">${DAILY_GROUPS[g.k]} <span class="lwp-sub">${g.n}× · Ø ${fmtCredits(Math.round(Math.abs(g.sum) / Math.max(1, g.n)))}</span></span><b>${m(g.sum)}</b>`, `<table class="lwp-table">${g.items.slice(0, 15).map(line).join('')}${g.items.length > 15 ? `<tr><td colspan="3" class="lwp-sub">… und ${g.items.length - 15} weitere</td></tr>` : ''}</table>`, false, 'lwp-moneysec')).join('');
         return `<p style="margin:8px 0"><b>➕ ${fmtCredits(s.plus)} verdient · ➖ ${fmtCredits(-s.minus)} ausgegeben · = ${m(s.plus + s.minus)}</b>${week ? ` <span class="lwp-sub">· Ø ${fmtCredits(Math.round(s.plus / 7))} verdient je Tag</span>` : ''}</p>
+            ${creditSplitHtml((s.groups.find((g) => g.k === 'einsatz') || {}).items, week ? [0, -1, -2, -3, -4, -5, -6] : [day])}
             ${grp || '<p class="lwp-empty">An diesem Tag keine Buchungen.</p>'}${s.cancelled ? `<p class="lwp-sub">${pl(s.cancelled, 'Einsatz', 'Einsätze')} ohne Credits abgebrochen</p>` : ''}`;
     }
     function costHtml() {
@@ -10937,8 +11061,8 @@ details.lwp-da-sec summary{cursor:pointer}
         const b = (a, l, off) => `<button type="button" class="btn btn-default btn-sm" data-lwp-geld="${a}"${off || geld.busy ? ' disabled' : ''}>${l}</button>`;
         return `<div class="lwp-scroll">
             ${geld.err ? statusLine('bad', esc(geld.err), b('reload', '🔄 Nochmal')) : ''}
-            ${section('geld-tag', '💶 Tagesübersicht', `<div class="lwp-toolbar">${b('prev', '◀ Tag davor')}<b>${name}</b>${b('next', 'Tag danach ▶', geld.day === 0 && !geld.week)}${b('week', '📅 7 Tage')}${b('reload', '🔄 Neu')}</div>
-                ${rows ? dailyHtml(rows, !!geld.week) : `<p class="lwp-empty">${geld.err ? '' : '⏳ Lade Tagesübersicht …'}</p>`}`)}
+            ${section('geld-tag', '💶 Tagesübersicht', `<div class="lwp-toolbar">${b('prev', '◀ Tag davor')}<b>${name}</b>${b('next', 'Tag danach ▶', geld.day === 0 && !geld.week)}${geld.premium ? b('week', '📅 7 Tage') : ''}${b('reload', '🔄 Neu')}</div>
+                ${rows ? dailyHtml(rows, !!geld.week, geld.day) : `<p class="lwp-empty">${geld.err ? '' : '⏳ Lade Tagesübersicht …'}</p>`}`)}
             ${section('geld-bau', '🧮 Baukosten-Rechner', costHtml())}
         </div>`;
     }
@@ -10947,7 +11071,7 @@ details.lwp-da-sec summary{cursor:pointer}
         if (!b) return false;
         const a = b.dataset.lwpGeld;
         geld.err = '';
-        if (a === 'week') { geldWeek(); return true; }
+        if (a === 'week') { if (geld.premium) geldWeek(); return true; }
         if (a === 'reload') { geld.days = {}; geld.prices = null; if (geld.week) { geldWeek(); return true; } }
         else if (geld.week) geld.week = null;
         else geld.day = Math.min(0, geld.day + (a === 'prev' ? -1 : 1));
@@ -11069,7 +11193,7 @@ details.lwp-da-sec summary{cursor:pointer}
             this.draw();
         },
         draw() {
-            if (!featOn('mapnotice')) return;
+            if (!featOn('mapnotice') && !this.items.kurs) return;
             const map = document.getElementById('map');
             if (!map) return;
             if (!this.el || !this.el.isConnected) {
@@ -11083,7 +11207,7 @@ details.lwp-da-sec summary{cursor:pointer}
             const sig = JSON.stringify(Object.entries(this.items).map(([k, x]) => [k, x.text, x.title]));
             if (this.el.dataset.sig === sig) return;
             this.el.dataset.sig = sig;
-            this.el.replaceChildren(...['sw', 'exp'].filter((k) => this.items[k]).map((k) => {
+            this.el.replaceChildren(...['sw', 'exp', 'kurs'].filter((k) => this.items[k] && (k === 'kurs' || featOn('mapnotice'))).map((k) => {
                 const b = document.createElement('button');
                 b.type = 'button';
                 b.className = 'btn btn-default';
@@ -11189,20 +11313,759 @@ details.lwp-da-sec summary{cursor:pointer}
         });
         h1.insertAdjacentElement('afterend', bar);
     }
+    // ---------------------------------------------------------------
+    // Eigener Katalog: liest Fahrzeuge, Erweiterungen und Ausbildungen aus den Seiten des Spiels (reine Funktionen).
+    // Genutzt beim Bauen (tools/katalog-bauen.js) und im Spiel beim Auffrischen (57-katalog-auffrischen.js).
+    // ---------------------------------------------------------------
+    const katNum = (s) => Number(String(s).replace(/\./g, ''));
+
+    // Schulart je Wachentyp (steht im Spiel auf der Schulseite: welche Wachen dort Personal schicken können)
+    const SCHOOL_GROUP_OF = { 0: 'Feuerwehr', 18: 'Feuerwehr', 2: 'Rettungsdienst', 5: 'Rettungsdienst', 12: 'Rettungsdienst', 15: 'Rettungsdienst', 20: 'Rettungsdienst', 21: 'Rettungsdienst', 25: 'Rettungsdienst',
+        6: 'Polizei', 11: 'Polizei', 13: 'Polizei', 17: 'Polizei', 19: 'Polizei', 24: 'Polizei', 29: 'Polizei', 9: 'THW', 26: 'Wasserrettung', 28: 'Wasserrettung' };
+
+    // Eine Fahrzeugkarte der Kaufseite: { caption, credits, coins, min, max, water, foam, pump, bonus, needs:[{n, names}], towed:[Namen], trailer, carrierTraining }
+    function parseVehicleText(t) {
+        t = t.replace(/ (Nicht )?[Ee]insatzbereit/g, '');
+        const g = (re) => { const m = t.match(re); return m ? katNum(m[1]) : undefined; };
+        const max = g(/Max\. Personen: (\d+)/) || 0;
+        const o = { max, min: g(/Min\. Personen: (\d+)/) ?? (max ? 1 : 0), water: g(/Wassermenge: ([\d.]+) Liter/), foam: g(/Sonderlöschmittelmenge: ([\d.]+)/), pump: g(/Pumpenleistung: ([\d.]+)/) };
+        // Klammern dürfen selbst Klammern enthalten: „(Zugführer (leBefKw))“
+        const inner = (from) => { let d = 0; for (let i = from; i < t.length; i++) { if (t[i] === '(') d++; if (t[i] === ')' && --d === 0) return t.slice(from + 1, i); } return ''; };
+        const split = (s) => { const out = []; let d = 0, cur = ''; for (const c of s) { if (c === '(') d++; if (c === ')') d--; if (c === ',' && !d) { out.push(cur.trim()); cur = ''; } else cur += c; } if (cur.trim()) out.push(cur.trim()); return out; };
+        o.trailer = /Es handelt sich um einen Anhänger|Benötigt ein Tragefahrzeug/.test(t);
+        let i = t.search(/der ein Zugfahrzeug benötigt\. \(|Tragefahrzeug \(/);
+        o.towedBy = i >= 0 ? split(inner(t.indexOf('(', i))) : [];
+        o.needs = [];
+        i = t.indexOf('Sonderausbildung an der Schule: ');
+        if (i >= 0) {
+            const rest = t.slice(i + 32).trim();
+            if (rest[0] === '(') split(inner(t.indexOf('(', i))).forEach((name) => o.needs.push({ all: true, name }));
+            else for (const m of rest.matchAll(/(\d+)x (.+?)(?= \d+x |$)/g)) o.needs.push({ n: Number(m[1]), name: m[2].trim() });
+        }
+        const c = t.match(/Benötigt (\d+) Person(?:en)? mit Sonderausbildung an der Schule für das (?:Zugfahrzeug|Wechselladerfahrzeug)\. \(/);
+        if (c) split(inner(c.index + c[0].length - 1)).forEach((name) => o.needs.push({ carrier: Number(c[1]), name }));
+        i = t.indexOf('Sonderausbildung an der Schule für das tragende Fahrzeug (');
+        if (i >= 0) split(inner(t.indexOf('(', i))).forEach((name) => o.needs.push({ all: true, name }));
+        return o;
+    }
+
+    // Namensliste „A, B und C“ → Typnummern (längster Name zuerst, damit „Anh NEA 50“ nicht „NEA50“ trifft)
+    function namesToIds(list, idsOf) {
+        const out = [];
+        for (const n of list.split(/, | und /).map((s) => s.trim()).filter(Boolean)) for (const id of idsOf(n)) if (!out.includes(id)) out.push(id);
+        return out;
+    }
+
+    // Eine Zeile des Reiters „Erweiterungen“: { unlocks, lots:[[ids], …], credits, coins, duration, extra }
+    function parseExtensionText(t, idsOf) {
+        t = t.replace(/ (?:Nicht )?[Ee]insatzbereit| Bereits fertig gebaut/g, '').replace(/ Einsatzbe$/, '');
+        const o = {};
+        const veh = t.match(/Fahrzeuge: (.+?)(?= Stellplätze: | Abrollbehälter-Stellplätze: | Ermöglicht Einsatzarten: | \d+ Tage?\b| 1\. Technischer Zug| 2\. Technischer Zug| 2\. Zug der| 3\. Zug der| SEK: 1| MEK: 1| Restzeit| Nicht |$)/);
+        if (veh) o.unlocks = namesToIds(veh[1], idsOf);
+        const lots = [];
+        for (const part of t.matchAll(/tellplätze: ((?:\d+x .+?)(?= Abrollbehälter-Stellplätze: | Ermöglicht Einsatzarten: | \d+ Tage?\b| 1\. Technischer Zug| 2\. Technischer Zug| 2\. Zug der| 3\. Zug der| SEK: 1| MEK: 1| Restzeit| Nicht |$))/g)) {
+            for (const m of part[1].matchAll(/(\d+)x (.+?)(?= \d+x |$)/g)) { const ids = namesToIds(m[2], idsOf); for (let i = 0; i < Number(m[1]); i++) lots.push(ids); }
+        }
+        if (lots.length) o.lots = lots;
+        const extra = t.match(/(\d+) (?:zusätzliche )?Stellplätze (?:können|hinzu)/);
+        if (extra) o.extra = Number(extra[1]);
+        const price = t.match(/([\d.]+) Credits (\d+) Coins/);
+        if (price) { o.credits = katNum(price[1]); o.coins = Number(price[2]); }
+        const dur = [...t.matchAll(/(\d+ Tage?)\b/g)].pop();
+        if (dur) o.duration = dur[1];
+        return o;
+    }
+
+    // Kartentext ohne Kaufknöpfe und ohne „3 in Besitz“
+    const cleanCardText = (s) => String(s).replace(/\s+/g, ' ').trim().replace(/Fahrzeug kaufen.*?Pro Fahrzeug: [\d.]+ Coins oder [\d.]+ Credits/, '§').replace(/\d+ in Besitz/, '').replace(/ {2,}/g, ' ');
+
+    // Katalogeintrag aus einer gelesenen Karte. idsOf: Name → Typnummern, schoolings: Ausbildungen je Schulart,
+    // rule: eigene Regel (tools/katalog-regeln.js). Ergebnis enthält nur, was der Planer braucht.
+    function catalogVehicle(card, idsOf, schoolings, rule) {
+        const p = parseVehicleText(card.text);
+        const container = card.tab === 'Abrollbehälter' && card.caption !== 'WLF';
+        const v = { caption: card.caption, credits: card.credits, staff: { min: p.min, max: p.max }, possibleBuildings: card.buildings.slice(), minPersonnel: p.min, maxPersonnel: p.max };
+        if (p.water) v.waterTank = p.water;
+        if (p.pump) v.pumpCapacity = p.pump;
+        if (p.foam) v.foamTank = p.foam;
+        if (p.trailer || container) { v.isTrailer = true; v.tractiveVehicles = container ? idsOf('WLF') : [...new Set(p.towedBy.flatMap(idsOf))].sort((a, b) => a - b); }
+        const training = {};
+        const put = (g, key, q) => { (training[g] = training[g] || {})[key] = q; };
+        const same = (x, name) => [x.caption, x.staffList, x.caption.replace(/ Lehrgang$|-Ausbildung$/, '')].some((c) => c.toLowerCase() === name.toLowerCase());
+        v.unknownTraining = [];
+        for (const g of new Set(card.buildings.map((b) => SCHOOL_GROUP_OF[b]).filter(Boolean))) {
+            const list = schoolings[g] || [];
+            if (rule && rule.need) { for (const [k, q] of Object.entries(rule.need)) if (list.some((x) => x.key === k)) put(g, k, q); continue; }
+            for (const n of p.needs) {
+                const hit = list.find((x) => same(x, n.name));
+                if (hit) put(g, hit.key, n.all ? { all: true } : { min: n.n || n.carrier }); else v.unknownTraining.push(n.name);
+            }
+        }
+        if (Object.keys(training).length) v.staff.training = training;
+        if (rule && rule.atScene) v.staff.trainingAtScene = rule.atScene;
+        if (!v.unknownTraining.length) delete v.unknownTraining;
+        return v;
+    }
+
+    // ---------------------------------------------------------------
+    // „Katalog auffrischen“ (v0.65.0): liest neue Fahrzeugtypen, Preise und Besatzungen aus den Seiten des Spiels.
+    // Ein Klick, nur lesen (GET), eine Seite nach der anderen mit Pause, festes Ende (höchstens 2 Seiten je Wachentyp).
+    // Kauft und baut nichts. Ergebnis liegt nur in diesem Browser (lwp_catalog) über dem eingebauten Katalog.
+    // ---------------------------------------------------------------
+    const KAT_PAUSE = 350;
+    const katRun = { busy: false, text: '', err: '' };
+
+    // Kaufseite → [{ id, caption, credits, tab, text, buildings: [Wachentyp] }] (Karten ohne Kaufknopf haben keine Nummer → aus)
+    function readBuyPage(doc, buildingType) {
+        const out = [];
+        for (const c of doc.querySelectorAll('.vehicle_type')) {
+            const a = c.querySelector('a.buy-vehicle-btn');
+            const s = c.querySelector('[data-vehicle-name]');
+            const m = a && (a.getAttribute('href') || '').match(/vehicle\/\d+\/(\d+)(?:\D|$)/);
+            const credits = s ? Number(s.dataset.creditsUnit) : 0;
+            if (!m || !s || !s.dataset.vehicleName || !(credits > 0)) continue;
+            const pane = c.closest('.tab-pane');
+            const tab = pane && doc.querySelector(`a[href="#${pane.id}"]`);
+            out.push({ id: Number(m[1]), caption: s.dataset.vehicleName, credits, tab: tab ? tab.textContent.trim() : '', text: cleanCardText(c.textContent), buildings: [Number(buildingType)] });
+        }
+        return out;
+    }
+
+    // Wachenseite → { Erweiterungsnummer: { credits, duration, caption } } für noch nicht gebaute Erweiterungen
+    function readExtensionPrices(doc) {
+        const out = {};
+        for (const a of doc.querySelectorAll('#ausbauten a[href*="/extension/credits/"]')) {
+            const id = (a.getAttribute('href').match(/\/extension\/credits\/(\d+)/) || [])[1];
+            const row = a.closest('tr');
+            if (!id || !row) continue;
+            const p = parseExtensionText(row.textContent.replace(/\s+/g, ' ').trim(), () => []);
+            const credits = p.credits || katNum((a.textContent.match(/([\d.]+) Credits/) || [])[1] || 0);
+            const name = row.querySelector('b, strong');
+            if (credits > 0) out[id] = { credits, ...(p.duration ? { duration: p.duration } : {}), ...(name ? { caption: name.textContent.trim() } : {}) };
+        }
+        return out;
+    }
+
+    // Gelesene Karten + Preise → Eintrag für den Speicher, dazu was sich gegenüber dem bisherigen Katalog ändert (rein, testbar)
+    function catalogFromGame(cards, extensions, base, now) {
+        const byId = {};
+        for (const c of cards) {
+            if (byId[c.id]) byId[c.id].buildings = [...new Set([...byId[c.id].buildings, ...c.buildings])];
+            else byId[c.id] = { ...c };
+        }
+        const names = { ...Object.fromEntries(Object.entries(base.vehicles).map(([id, v]) => [id, { caption: v.caption, b: v.possibleBuildings || [] }])),
+            ...Object.fromEntries(Object.entries(byId).map(([id, c]) => [id, { caption: c.caption, b: c.buildings }])) };
+        const idsOf = (bt) => (n) => {
+            const all = Object.entries(names).filter(([, x]) => x.caption === n);
+            const own = all.filter(([, x]) => bt.some((b) => x.b.includes(b)));
+            return (own.length ? own : all).map(([id]) => Number(id));
+        };
+        const vehicles = {}; const neu = []; const changed = [];
+        for (const [id, c] of Object.entries(byId)) {
+            const v = catalogVehicle(c, idsOf(c.buildings), base.schoolings, null);
+            const old = base.vehicles[id];
+            if (!old) neu.push(v.caption);
+            else if (old.credits !== v.credits || (old.staff || {}).max !== v.staff.max) changed.push(v.caption);
+            vehicles[id] = v;
+        }
+        const ext = {};
+        for (const [t, list] of Object.entries(extensions)) {
+            for (const [i, e] of Object.entries(list)) {
+                const old = (((base.buildings[t] || {}).extensions || [])[i]) || null;
+                const x = { ...e };
+                if (old && old.caption) delete x.caption; // Name aus der Zeile nur für neue Erweiterungen
+                if (!old) neu.push(x.caption || `Erweiterung ${i}`);
+                else if (old.credits !== x.credits) changed.push(old.caption);
+                (ext[t] = ext[t] || {})[i] = x;
+            }
+        }
+        return { read: { ts: now, source: 'spiel', vehicles, extensions: ext }, neu, changed: [...new Set(changed)] };
+    }
+
+    // Je Wachentyp eine Wache zum Lesen: die mit den wenigsten Erweiterungen zeigt die meisten Preise
+    function catalogReadPlan(buildings) {
+        const best = {};
+        for (const b of buildings) {
+            const n = (b.extensions || []).length;
+            if (!best[b.building_type] || n < best[b.building_type].n) best[b.building_type] = { id: b.id, type: Number(b.building_type), n };
+        }
+        return Object.values(best);
+    }
+
+    async function refreshCatalog() {
+        if (katRun.busy) return;
+        Object.assign(katRun, { busy: true, err: '', text: 'Starte …' });
+        const draw = () => {
+            const el = ov.el && ov.el.querySelector('[data-lwp-kattext]');
+            if (el) el.textContent = katRun.text;
+        };
+        renderKeepScroll();
+        const page = async (url) => {
+            const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+            await new Promise((ok) => setTimeout(ok, KAT_PAUSE));
+            return doc;
+        };
+        try {
+            const base = gameCatalog();
+            const plan = catalogReadPlan(ov.buildings);
+            const cards = []; const ext = {};
+            for (const [i, p] of plan.entries()) {
+                katRun.text = `${i + 1} von ${plan.length}: ${typeCaption(base, p.type)} …`; draw();
+                if (Number((base.buildings[p.type] || {}).startParkingLots) >= 0) cards.push(...readBuyPage(await page(`/buildings/${p.id}/vehicles/new`), p.type));
+                if (((base.buildings[p.type] || {}).extensions || []).length) ext[p.type] = readExtensionPrices(await page(`/buildings/${p.id}`));
+            }
+            if (!cards.length) throw new Error('keine Fahrzeuge auf den Kaufseiten gefunden');
+            const r = catalogFromGame(cards, ext, base, Date.now());
+            const old = GM_getValue(CATALOG_KEY, null);
+            // früher Gelesenes behalten (z. B. Preise von Erweiterungen, die inzwischen überall gebaut sind)
+            if (old && old.source === 'spiel') {
+                r.read.vehicles = { ...old.vehicles, ...r.read.vehicles };
+                for (const [t, l] of Object.entries(old.extensions || {})) r.read.extensions[t] = { ...l, ...(r.read.extensions[t] || {}) };
+            }
+            GM_setValue(CATALOG_KEY, r.read);
+            ov.catalog = await loadCatalog();
+            computeEntries();
+            const names = (l) => `${l.slice(0, 5).join(', ')}${l.length > 5 ? ' …' : ''}`;
+            katRun.text = `${new Set(cards.map((c) => c.id)).size} Fahrzeugtypen gelesen · ${r.neu.length ? `neu: ${names(r.neu)}` : 'nichts Neues'} · ${r.changed.length ? `geändert: ${names(r.changed)}` : 'keine Änderungen'}`;
+        } catch (e) { katRun.err = e.message || 'Fehler beim Lesen'; katRun.text = ''; }
+        katRun.busy = false;
+        (ov.secOpen = ov.secOpen || {}).katalog = true;
+        if (ov.el && ov.tab === 'sicherung') renderKeepScroll();
+    }
+
+    // Fahrzeugtypen in deinen Wachen, die der Katalog nicht kennt (das Spiel hat etwas Neues eingeführt)
+    const unknownTypes = () => [...new Set(Object.values(ov.vehByBuilding || {}).flat().map((v) => String(v.vehicle_type)))].filter((t) => !((ov.catalog || {}).vehicles || {})[t]);
+    const catalogStandText = () => {
+        const read = catalogSource === 'spiel' ? GM_getValue(CATALOG_KEY, null) : null;
+        return `📦 eingebaut, Stand ${CATALOG_BUILTIN_STAND.split('-').reverse().join('.')}${read ? ` · 🔄 aufgefrischt ${fmtDate(read.ts)}` : ''}`;
+    };
+    function catalogHtml() {
+        const unk = unknownTypes();
+        const btn = `<button type="button" class="btn btn-default btn-xs" data-lwp-katalog${katRun.busy ? ' disabled' : ''}>🔄 Katalog auffrischen</button>`;
+        return `${katRun.err ? statusLine('bad', `Auffrischen abgebrochen: ${esc(katRun.err)}. Der bisherige Stand gilt weiter.`) : ''}
+            ${unk.length ? statusLine('warn', `${pl(unk.length, 'Fahrzeugtyp', 'Fahrzeugtypen')} in deinen Wachen kennt der Katalog nicht (Nr. ${esc(unk.join(', '))}) – bitte auffrischen.`, btn)
+        : statusLine(katRun.busy ? 'wip' : 'ok', `<span data-lwp-kattext>${esc(katRun.text || 'Alle deine Fahrzeugtypen sind bekannt.')}</span>`, btn)}
+            <p class="lwp-sub" style="margin:4px 0">Liest Preise, Besatzung und neue Typen von den Kauf- und Wachenseiten des Spiels (nur lesen, ca. 30 Sekunden). Nötig nur nach Neuerungen im Spiel. Kein fremder Server.</p>`;
+    }
+
+    // ---------------------------------------------------------------
+    // Neue Einsätze (v0.66.0) – nur Anzeige/Ton, klickt nichts
+    // 1. Ton bei neuen Einsätzen: aus / eigene / eigene + Großeinsätze / alle (je Gerät, Standard aus)
+    // 2. Abgeschlossene Einsätze mitzählen (eigen / Verband / Großeinsatz) → Aufteilung im Reiter „Credits“
+    // Im Spiel geprüft 25.12.2026: Listen #mission_list, …_krankentransporte, …_sicherheitswache (je auch …_alliance),
+    // #mission_list_alliance, #mission_list_alliance_event (Großeinsatz = Einsatz ohne Besitzer). missionDelete(id) läuft beim
+    // Ende eines Einsatzes, der Eintrag steht dann noch in der Liste. Gemerkt wird nur Einsatzname + Anzahl, keine Mitspieler.
+    // ---------------------------------------------------------------
+    const MSIG_KEY = 'lwp_mission_signal';
+    const MSIG_MODES = [['', '🔕 Einsatz-Ton aus'], ['eigene', '🔔 Ton: eigene'], ['gross', '🔔 Ton: eigene + 🎪'], ['alle', '🔔 Ton: alle neuen']]; // 🎪 = Großeinsatz
+    const MSIG_GAP = 5000;      // höchstens ein Ton je 5 s
+    const MSIG_SETTLE = 15000;  // was in dieser Zeit nach dem Laden kommt, stand schon da
+    const MLOG_KEY = 'lwp_mlog'; // { d: { 'JJJJ-MM-TT': { Einsatzname: [eigene, Verband, Großeinsatz] } }, r: [letzte IDs] }
+    const MLOG_DAYS = 8;
+
+    // Kennung der Liste → own | ally | event | null
+    function missionSource(listId) {
+        const s = String(listId || '');
+        if (!/^mission_list/.test(s)) return null;
+        return /alliance_event/.test(s) ? 'event' : /alliance/.test(s) ? 'ally' : 'own';
+    }
+    const missionSourceOf = (entry) => { const l = entry && entry.closest('[id^="mission_list"]'); return missionSource(l && l.id); };
+    const missionWanted = (mode, src) => (mode === 'alle' ? !!src : mode === 'gross' ? src === 'own' || src === 'event' : mode === 'eigene' ? src === 'own' : false);
+    const missionSignalMode = () => { const m = GM_getValue(MSIG_KEY, ''); return MSIG_MODES.some(([k]) => k === m) ? m : ''; };
+    const missionBeep = () => swBeep([523, 659, 784]);
+    function missionSignalSet(mode) {
+        GM_setValue(MSIG_KEY, mode);
+        if (!mode) return;
+        missionBeep(); // Probeton – zeigt zugleich, dass der Browser Ton erlaubt
+        try { if (typeof Notification !== 'undefined' && Notification.permission === 'default') Notification.requestPermission(); } catch (e) { /* egal */ }
+    }
+    const missionSignalSelect = () => `<select class="form-control input-sm" data-lwp-msig aria-label="Ton bei neuen Einsätzen" title="Ton bei neuen Einsätzen (Browser-Meldung, wenn der Tab im Hintergrund ist)" style="width:auto;max-width:150px;height:24px;padding:0 4px;display:inline-block">${MSIG_MODES.map(([k, l]) => `<option value="${k}"${k === missionSignalMode() ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
+
+    function initMissionSignal() {
+        const root = document.getElementById('missions');
+        if (!root) return;
+        const start = Date.now();
+        const known = new Set([...root.querySelectorAll('.missionSideBarEntry[mission_id]')].map((e) => e.getAttribute('mission_id')));
+        let last = 0;
+        new MutationObserver((muts) => {
+            const fresh = [];
+            for (const m of muts) for (const n of m.addedNodes) {
+                if (n.nodeType !== 1) continue;
+                const list = n.matches('.missionSideBarEntry[mission_id]') ? [n] : n.querySelectorAll('.missionSideBarEntry[mission_id]');
+                for (const e of list) {
+                    const id = e.getAttribute('mission_id');
+                    if (known.has(id)) continue;
+                    known.add(id);
+                    fresh.push(e);
+                }
+            }
+            const now = Date.now();
+            const mode = missionSignalMode();
+            if (!fresh.length || !mode || now - start < MSIG_SETTLE || now - last < MSIG_GAP) return;
+            const hits = fresh.filter((e) => missionWanted(mode, missionSourceOf(e)));
+            if (!hits.length) return;
+            last = now;
+            missionBeep();
+            try {
+                if (document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                    new Notification(hits.length > 1 ? `🚨 ${hits.length} neue Einsätze` : '🚨 Neuer Einsatz', { body: hits.slice(0, 3).map(missionName).filter(Boolean).join(', '), tag: 'lwp-mission' });
+                }
+            } catch (e) { /* ohne Meldung */ }
+        }).observe(root, { childList: true, subtree: true });
+    }
+
+    // --- Abgeschlossene Einsätze mitzählen ---------------
+    // „[Verband] Brennender Müll, “ → „Brennender Müll“ (so heißt er auch in der Credits-Tagesübersicht)
+    const missionCleanName = (s) => String(s || '').replace(/^\s*(\[[^\]]*\]\s*)+/, '').replace(/[,\s]+$/, '').replace(/ - Fehlalarm$/, '').trim();
+    function missionName(entry) {
+        const c = entry.querySelector('[id^="mission_caption_"]');
+        const t = c && [...c.childNodes].find((n) => n.nodeType === 3 && n.data.trim());
+        return missionCleanName(t ? t.data : '');
+    }
+    const mlogDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    // Einen Abschluss eintragen (rein); doppelte ID (zweiter Tab) zählt nicht
+    function mlogAdd(log, id, name, src, now = new Date()) {
+        const i = ['own', 'ally', 'event'].indexOf(src);
+        const out = { d: { ...((log && log.d) || {}) }, r: [...((log && log.r) || [])] };
+        if (i < 0 || !name || out.r.includes(String(id))) return out;
+        out.r = [...out.r, String(id)].slice(-300);
+        const day = mlogDay(now);
+        const x = { ...(out.d[day] || {}) };
+        const n = [...(x[name] || [0, 0, 0])];
+        n[i]++;
+        x[name] = n;
+        out.d[day] = x;
+        const oldest = new Date(now); oldest.setDate(oldest.getDate() - MLOG_DAYS);
+        for (const k of Object.keys(out.d)) if (k < mlogDay(oldest)) delete out.d[k];
+        return out;
+    }
+    // Zähler mehrerer Tage zusammenlegen: offsets = [0, -1, …]
+    function mlogMerge(log, offsets, now = new Date()) {
+        const out = {};
+        for (const o of offsets) {
+            const d = new Date(now); d.setDate(d.getDate() + o);
+            for (const [name, n] of Object.entries(((log && log.d) || {})[mlogDay(d)] || {})) out[name] = (out[name] || [0, 0, 0]).map((v, i) => v + n[i]);
+        }
+        return out;
+    }
+    // Einsatz-Buchungen [{ text, sum, n }] nach Herkunft aufteilen. Nicht mitgezählte Einsätze bleiben „unk“.
+    // Gleicher Einsatzname eigen und fremd → anteilig (est = true), denn die Tagesübersicht nennt nur die Summe je Name.
+    function creditSplit(items, counts) {
+        const out = { own: { sum: 0, n: 0 }, ally: { sum: 0, n: 0 }, event: { sum: 0, n: 0 }, unk: { sum: 0, n: 0 }, est: false };
+        const by = {}; // „X“ und „X - Fehlalarm“ sind derselbe Einsatzname
+        for (const it of items || []) { const k = missionCleanName(it.text); const x = by[k] = by[k] || { k, sum: 0, n: 0 }; x.sum += it.sum; x.n += it.n; }
+        for (const it of Object.values(by)) {
+            const c = (counts || {})[it.k] || [0, 0, 0];
+            const seen = c[0] + c[1] + c[2];
+            const f = seen > it.n ? it.n / seen : 1; // mehr gezählt als gebucht (z. B. ohne Credits beendet) → auf die Buchungen kürzen
+            if (c.filter(Boolean).length > 1 || (seen > 0 && seen < it.n)) out.est = true;
+            let sum = it.sum; let n = it.n;
+            ['own', 'ally', 'event'].forEach((k, i) => {
+                if (!c[i] || !it.n) return;
+                const kn = Math.min(n, Math.round(c[i] * f));
+                const ks = Math.min(sum, Math.round(it.sum * c[i] * f / it.n));
+                out[k].n += kn; out[k].sum += ks; n -= kn; sum -= ks;
+            });
+            out.unk.n += n; out.unk.sum += sum;
+        }
+        return out;
+    }
+    function creditSplitHtml(items, offsets) {
+        if (!featOn('creditsplit') || !items || !items.length) return '';
+        const s = creditSplit(items, mlogMerge(GM_getValue(MLOG_KEY, null), offsets));
+        const known = s.own.n + s.ally.n + s.event.n;
+        const row = (label, x) => (x.n || x.sum ? `<tr><td>${label}</td><td class="lwp-right">${s.est ? '~' : ''}${x.n}×</td><td class="lwp-right">${s.est ? '~' : ''}${fmtCredits(x.sum)}</td></tr>` : '');
+        return section('geld-split', '⚖️ Einsätze: eigene und Verband getrennt', known
+            ? `<table class="lwp-table">${row('🏠 Eigene Einsätze', s.own)}${row('🤝 Verbandseinsätze', s.ally)}${row('🎪 Großeinsätze', s.event)}${row('❔ Unbekannt', s.unk)}</table>
+                <p class="lwp-sub">${s.unk.n ? '❔ = Hauptseite war auf diesem Gerät nicht offen. ' : ''}${s.est ? '~ = geschätzt: Das Spiel nennt nur die Summe je Einsatzname.' : ''}</p>`
+            : statusLine('unk', 'Für diesen Tag noch nichts mitgezählt. Gezählt wird, solange die Hauptseite auf diesem Gerät offen ist.'));
+    }
+    function initMissionLog() {
+        const w = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+        const orig = w.missionDelete;
+        if (typeof orig !== 'function') return;
+        w.missionDelete = function (id) {
+            try {
+                const e = document.querySelector(`.missionSideBarEntry[mission_id="${Number(id)}"]`);
+                const p = document.getElementById(`mission_participant_${Number(id)}`);
+                // nur mit eigener Beteiligung: sonst gibt es keine Credits
+                if (e && p && !p.classList.contains('hidden')) GM_setValue(MLOG_KEY, mlogAdd(GM_getValue(MLOG_KEY, null), id, missionName(e), missionSourceOf(e)));
+            } catch (err) { /* nur Anzeige */ }
+            return orig.apply(this, arguments);
+        };
+    }
+    // ---------------------------------------------------------------
+    // Sprechwunsch-Seite: Krankenhäuser und Zellen sortieren und filtern (v0.66.0) – anfahren musst du selbst
+    // Krankenhäuser: Tabellen wie im ⭐-Tipp (swHospitalRows in 50-verband.js). Verschoben werden nur die Zeilen bzw. der
+    // Original-Knopf des Spiels, es entstehen keine eigenen Ziel-Knöpfe.
+    // Zellen: Aufbau noch nicht im Spiel gesehen → Text wird tolerant gelesen; passt er nicht, bleibt die Seite unverändert.
+    // ---------------------------------------------------------------
+    const TARGET_KEY = 'lwp_targets';
+    const targetCfg = () => Object.assign({ sort: 'spiel', dept: false, free: false, merge: false }, GM_getValue(TARGET_KEY, {}));
+    // Zahl auf Deutsch („1.234,5 km“) → 1234.5 oder null
+    const deNum = (s) => { const m = String(s ?? '').match(/-?\d[\d.]*(?:,\d+)?/); return m ? Number(m[0].replace(/\.(?=\d{3}(\D|$))/g, '').replace(',', '.')) : null; };
+    // Text eines Zellen-Links → { free, dist, share } (null = steht nicht da)
+    function cellInfo(text) {
+        const t = String(text || '').replace(/\s+/g, ' ');
+        const get = (re) => { const m = t.match(re); return m ? deNum(m[1]) : null; };
+        return { free: get(/Freie\s*(?:Zellen|Plätze)\D{0,3}(-?\d+)/i), dist: get(/Entfernung\D{0,3}(\d[\d.,]*)/i), share: get(/Abgabe[^%\d]*(\d[\d.,]*)\s*%/i) };
+    }
+    // Reihenfolge (rein): rows [{ i (Reihenfolge im Spiel), dist, free, share }] → sortierte Kopie, Unbekanntes hinten
+    function targetSort(rows, mode) {
+        const last = (v, dir) => (v === null || v === undefined || Number.isNaN(v) ? Infinity : v * dir);
+        const cmp = (a, b, k, dir) => { const x = last(a[k], dir); const y = last(b[k], dir); return x === y ? 0 : x - y; };
+        const by = { dist: (a, b) => cmp(a, b, 'dist', 1), share: (a, b) => cmp(a, b, 'share', 1) || cmp(a, b, 'dist', 1), free: (a, b) => cmp(a, b, 'free', -1) || cmp(a, b, 'dist', 1) }[mode];
+        return [...rows].sort((a, b) => (by ? by(a, b) : 0) || a.i - b.i);
+    }
+    const targetVisible = (r, cfg) => !(cfg.free && r.free !== null && r.free <= 0) && !(cfg.dept && r.dept === false);
+
+    function targetBar(kinds, cfg, onChange) {
+        const bar = document.createElement('div');
+        bar.id = 'lwp-targets';
+        bar.style.cssText = 'display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:8px 0';
+        const chk = (k, label) => `<label style="font-weight:normal;margin:0"><input type="checkbox" data-t="${k}"${cfg[k] ? ' checked' : ''}> ${label}</label>`;
+        bar.innerHTML = `<span title="Wachenplaner">📋</span><select class="form-control input-sm" data-t="sort" aria-label="Sortierung" style="width:auto">
+            <option value="spiel">Sortierung: Spiel</option><option value="dist">📏 Entfernung</option><option value="share">💶 wenig Abgabe</option><option value="free">🛏️ viel frei</option></select>
+            ${chk('free', 'nur mit freiem Platz')}${kinds.hospital ? chk('dept', 'nur passende Fachabteilung') : ''}${kinds.merge ? chk('merge', 'eigene + Verband in einer Liste') : ''}<span data-t-info></span>`;
+        bar.querySelector('select').value = cfg.sort;
+        bar.addEventListener('change', (ev) => {
+            const k = ev.target.dataset.t;
+            if (!k) return;
+            cfg[k] = k === 'sort' ? ev.target.value : ev.target.checked;
+            GM_setValue(TARGET_KEY, { ...targetCfg(), [k]: cfg[k] });
+            onChange();
+        });
+        return bar;
+    }
+    const targetInfo = (bar, all, shown) => { bar.querySelector('[data-t-info]').textContent = !shown && all ? '⚠️ Kein Ziel passt zum Filter.' : all > shown ? `🙈 ${all - shown} ausgeblendet` : ''; };
+
+    function initHospitalTools(rows) {
+        const tables = [...new Set(rows.map((r) => r.table))];
+        rows.forEach((r, i) => { r.i = i; r.body = r.tr.parentElement; r.cell = r.btn.parentElement; });
+        const cfg = targetCfg();
+        const own = rows.some((r) => r.own);
+        const canMerge = own && rows.some((r) => !r.own);
+        const all = document.createElement('table');
+        all.id = 'lwp-sw-all';
+        all.className = 'table table-striped';
+        all.innerHTML = '<thead><tr><th></th><th>Krankenhaus</th><th>Entfernung</th><th>Freie Betten</th><th>Abgabe</th><th>Fachabteilung</th><th></th></tr></thead><tbody></tbody>';
+        const heads = tables.map((t) => t.previousElementSibling).filter((h) => h && /^H[1-6]$/.test(h.tagName));
+        const draw = () => {
+            const merge = cfg.merge && canMerge;
+            // Knöpfe samt ⭐ zurück an ihren Platz, dann neu aufbauen
+            for (const r of rows) if (r.mcell) { r.cell.append(...r.mcell.childNodes); r.mcell = null; }
+            all.tBodies[0].textContent = '';
+            const shown = rows.filter((r) => targetVisible(r, cfg));
+            for (const r of targetSort(rows, cfg.sort)) {
+                r.tr.style.display = shown.includes(r) ? '' : 'none';
+                if (!merge) { r.body.appendChild(r.tr); continue; }
+                if (!shown.includes(r)) continue;
+                const tr = all.tBodies[0].insertRow();
+                const km = r.dist === null ? '❔' : `${r.dist.toLocaleString('de-DE')} km`;
+                for (const t of [r.own ? '🏠 eigen' : '🤝 Verband', r.name, km, r.freeText || '❔', r.own ? '–' : `${r.share} %`, r.dept === null ? '❔' : r.dept ? '✅ Ja' : '🛑 Nein']) tr.insertCell().textContent = t;
+                r.mcell = tr.insertCell();
+                r.mcell.append(...r.cell.childNodes);
+            }
+            all.style.display = merge ? '' : 'none';
+            for (const x of [...tables, ...heads]) x.style.display = merge ? 'none' : '';
+            targetInfo(bar, rows.length, shown.length);
+        };
+        const bar = targetBar({ hospital: true, merge: canMerge }, cfg, draw);
+        (heads[0] || tables[0]).before(bar, all);
+        draw();
+    }
+
+    // Kleinster Block, der genau diesen einen Ziel-Link enthält (Zeile, Listenpunkt oder der Link selbst) – nie über eine Überschrift hinaus
+    function cellUnit(a, links) {
+        let u = a;
+        while (u.parentElement && u.parentElement !== document.body && links.filter((x) => u.parentElement.contains(x)).length === 1 && !u.parentElement.querySelector('h1,h2,h3,h4,h5,h6')) u = u.parentElement;
+        return u;
+    }
+    function initCellTools() {
+        const veh = (location.pathname.match(/^\/vehicles\/(\d+)/) || [])[1];
+        const links = [...document.querySelectorAll('a[href*="/gefangener/"]')].filter((a) => sprechIsTargetLink(a.getAttribute('href'), veh));
+        if (links.length < 2) return;
+        const rows = links.map((a, i) => { const el = cellUnit(a, links); return { i, el, ...cellInfo(el.textContent) }; });
+        if (!rows.some((r) => r.dist !== null || r.free !== null)) { selfCheck('zellen', false, 'Entfernung/freie Zellen auf der Sprechwunsch-Seite nicht lesbar'); return; }
+        selfCheck('zellen', true);
+        for (const r of rows) if (r.share === null) r.share = 0;
+        // Platzhalter: sortiert wird nur innerhalb desselben Blocks (eigene bleiben unter „eigene“)
+        const groups = new Map();
+        for (const r of rows) {
+            r.slot = document.createComment('lwp');
+            r.el.before(r.slot);
+            const p = r.el.parentElement;
+            groups.set(p, [...(groups.get(p) || []), r]);
+        }
+        const cfg = { ...targetCfg(), dept: false };
+        const draw = () => {
+            for (const g of groups.values()) {
+                const slots = g.map((r) => r.slot);
+                targetSort(g, cfg.sort).forEach((r, k) => { slots[k].after(r.el); r.el.style.display = targetVisible(r, cfg) ? '' : 'none'; });
+            }
+            targetInfo(bar, rows.length, rows.filter((r) => targetVisible(r, cfg)).length);
+        };
+        const bar = targetBar({}, cfg, draw);
+        const table = rows[0].el.closest('table, ul, ol');
+        (table || rows[0].slot).before(bar);
+        draw();
+    }
+    function initTargetTools() {
+        if (document.getElementById('lwp-targets')) return;
+        const rows = swHospitalRows();
+        if (rows.length > 1) initHospitalTools(rows);
+        else initCellTools();
+    }
+    // ---------------------------------------------------------------
+    // Fahrzeugmarkt /buildings/N/vehicles/new (v0.66.0) – kauft nichts, klickt keinen Kauf-Knopf
+    // - je Fahrzeug: wie viele du hier und insgesamt hast
+    // - „Nicht Kaufbares ausblenden“ (je Gerät gemerkt), leere Reiter verschwinden mit
+    // Im Spiel geprüft 25.12.2026: div.vehicle_type mit section.purchase[data-max] = so viele kannst du jetzt kaufen (0 = keins)
+    // ---------------------------------------------------------------
+    const MARKET_KEY = 'lwp_market_hide';
+    // data-max der Karte → true/false, null = Angabe fehlt (dann nie ausblenden)
+    function marketBuyable(max) { return max === null || max === undefined || max === '' || Number.isNaN(Number(max)) ? null : Number(max) > 0; }
+    function marketCounts(vehicles, buildingId) {
+        const here = {}; const all = {};
+        for (const v of vehicles || []) {
+            all[v.vehicle_type] = (all[v.vehicle_type] || 0) + 1;
+            if (String(v.building_id) === String(buildingId)) here[v.vehicle_type] = (here[v.vehicle_type] || 0) + 1;
+        }
+        return { here, all };
+    }
+    async function initMarket() {
+        const cards = [...document.querySelectorAll('div.vehicle_type')].map((el) => {
+            const p = el.querySelector('section.purchase[data-max]');
+            return { el, box: el.closest('[class*="col-"]') || el, type: buyCardType(el), ok: marketBuyable(p && p.getAttribute('data-max')) };
+        });
+        if (!cards.length || document.getElementById('lwp-market')) return;
+        const blocked = cards.filter((c) => c.ok === false && !c.el.querySelector('.lwp-buy-mark')); // geplantes Fahrzeug bleibt immer sichtbar
+        const none = !cards.some((c) => c.ok !== false);
+        const bar = document.createElement('div');
+        bar.id = 'lwp-market';
+        bar.style.cssText = 'margin:8px 0';
+        const tabs = [...document.querySelectorAll('.nav-tabs a[href^="#"]')].map((a) => ({ a, li: a.closest('li') || a, pane: document.getElementById(a.getAttribute('href').slice(1)) }));
+        const draw = () => {
+            const hide = !!GM_getValue(MARKET_KEY, false) && !none;
+            for (const c of blocked) c.box.style.display = hide ? 'none' : '';
+            for (const t of tabs) {
+                const own = t.pane ? cards.filter((c) => t.pane.contains(c.el)) : [];
+                t.li.style.display = hide && own.length && own.every((c) => blocked.includes(c)) ? 'none' : '';
+            }
+            // offener Reiter ist jetzt leer → ersten sichtbaren zeigen (nur Ansicht)
+            const open = tabs.find((t) => t.pane && t.pane.classList.contains('active'));
+            if (open && open.li.style.display === 'none') { const n = tabs.find((t) => t.li.style.display !== 'none' && t.pane && cards.some((c) => t.pane.contains(c.el))); if (n) n.a.click(); }
+            bar.innerHTML = none ? '📋 ⚠️ Hier ist gerade nichts kaufbar (kein freier Stellplatz oder zu wenig Credits).'
+                : blocked.length ? `📋 <button type="button" class="btn btn-default btn-sm" aria-pressed="${hide}">${hide ? `👁️ Nicht Kaufbares zeigen (${blocked.length})` : `🙈 Nicht Kaufbares ausblenden (${blocked.length})`}</button>` : '';
+        };
+        bar.addEventListener('click', (ev) => { if (ev.target.closest('button')) { GM_setValue(MARKET_KEY, !GM_getValue(MARKET_KEY, false)); draw(); } });
+        const at = document.querySelector('.nav-tabs') || cards[0].box;
+        at.before(bar);
+        draw();
+        const vehicles = await gameList('/api/vehicles', { share: true }).catch(() => null);
+        if (!vehicles) return;
+        const n = marketCounts(vehicles, buyMatch[1]);
+        for (const c of cards) {
+            if (!c.type) continue;
+            const s = document.createElement('div');
+            s.className = 'lwp-market-n';
+            s.style.cssText = 'font-size:12px;margin:2px 0';
+            s.textContent = `🚒 ${n.here[c.type] || 0} hier · ${n.all[c.type] || 0} gesamt`;
+            const h = c.el.querySelector('h4');
+            if (h) (h.parentElement === c.el ? h : h.parentElement).after(s); else c.el.prepend(s);
+        }
+    }
+    // ---------------------------------------------------------------
+    // Verbandslehrgänge (v0.66.0) – anmelden musst du selbst
+    // 1. Hauptseite: „🎓 neuer Lehrgang“ auf der Karte (alle 10 Min. nachsehen, solange der Tab sichtbar ist)
+    // 2. Seite /schoolings: offene Lehrgänge durchsuchen, nach Bereich filtern, „dir fehlen n“
+    // Im Spiel geprüft 25.12.2026: table#schooling_opened_table, Zeilen tr[data-education-key], Link „Rettungsdienst - Betreuungsdienst“.
+    // Mitmachen geht nur vor dem Start: Einträge mit running = true haben keine Anmeldung mehr.
+    // ---------------------------------------------------------------
+    const COURSE_SEEN_KEY = 'lwp_courses_seen'; // [IDs], schon angeklickt
+    const COURSE_NEED_KEY = 'lwp_course_need';  // { lehrgang: fehlende Personen } – Stand der letzten Übersicht
+    const COURSE_MODE_KEY = 'lwp_course_mode';  // '' = alle, 'bedarf' = nur was mir fehlt
+    const COURSE_EVERY = 10 * 60000;
+    // Kann man sich noch anmelden?
+    const courseJoinable = (r) => !!r && r.running !== true && Number(r.open_spaces) > 0;
+    // Noch nicht angeklickte offene Lehrgänge, eigener Bedarf zuerst
+    function courseNews(list, seen, need, catalog, mode = '') {
+        const s = new Set((seen || []).map(String));
+        return (list || []).filter((r) => courseJoinable(r) && !s.has(String(r.id)))
+            .map((r) => { const key = vbCourseKey(catalog, r.education_title); return { id: r.id, title: r.education_title, open: Number(r.open_spaces), need: (key && (need || {})[key]) || 0 }; })
+            .filter((r) => mode !== 'bedarf' || r.need > 0)
+            .sort((a, b) => b.need - a.need || b.open - a.open);
+    }
+    const courseNoticeText = (n) => (!n.length ? '' : n.length === 1 ? `🎓 ${n[0].title}: ${pl(n[0].open, 'Platz', 'Plätze')} frei${n[0].need ? ` · dir fehlen ${n[0].need}` : ''}`
+        : `🎓 ${n.length} neue Verbandslehrgänge${n[0].need ? ' · Bedarf dabei' : ''}`);
+    // Bedarf merken, damit Hauptseite und Lehrgangsseite ihn ohne neues Laden kennen
+    function courseNeedSave(gaps) {
+        const need = vbNeedByKey(gaps);
+        if (JSON.stringify(need) !== JSON.stringify(GM_getValue(COURSE_NEED_KEY, {}))) GM_setValue(COURSE_NEED_KEY, need);
+    }
+
+    function initCourseWatch() {
+        let list = [];
+        const seen = () => { const s = GM_getValue(COURSE_SEEN_KEY, []); return Array.isArray(s) ? s : []; };
+        const draw = async () => {
+            const news = courseNews(list, seen(), GM_getValue(COURSE_NEED_KEY, {}), await loadCatalog().catch(() => null), GM_getValue(COURSE_MODE_KEY, ''));
+            mapNotice.set('kurs', courseNoticeText(news), news.map((n) => `${n.title}: ${n.open} frei`).join('\n'), () => {
+                // nur noch vorhandene IDs aufheben, sonst wächst die Liste
+                const ids = new Set(list.map((r) => String(r.id)));
+                GM_setValue(COURSE_SEEN_KEY, [...seen().filter((id) => ids.has(String(id))), ...news.map((n) => String(n.id))]);
+                openInGame(news.length === 1 ? `/schoolings/${Number(news[0].id)}` : '/schoolings');
+                draw();
+            });
+        };
+        const load = async () => {
+            if (document.hidden) return;
+            const r = await gameJson('/api/alliance_schoolings').catch(() => null);
+            if (!r || !Array.isArray(r.result)) return; // kein Verband oder Fehler → nichts melden
+            list = r.result;
+            await draw();
+        };
+        setTimeout(load, 8000);
+        setInterval(load, COURSE_EVERY);
+    }
+
+    // Zeile passt? r = { text, area, need }, f = { q, area, need }
+    const courseRowVisible = (r, f) => (!f.q || r.text.toLowerCase().includes(f.q.toLowerCase().trim())) && (!f.area || r.area === f.area) && (!f.need || r.need > 0);
+    function initCourseList() {
+        const table = document.getElementById('schooling_opened_table');
+        if (!table || document.getElementById('lwp-courses')) return;
+        const need = GM_getValue(COURSE_NEED_KEY, {}) || {};
+        const rows = [...table.querySelectorAll('tbody tr')].map((tr) => {
+            const a = tr.querySelector('a[href^="/schoolings/"]');
+            const t = a ? a.textContent.replace(/\s+/g, ' ').trim() : '';
+            return { tr, a, text: tr.textContent.replace(/\s+/g, ' '), area: t.includes(' - ') ? t.split(' - ')[0].trim() : '', need: Number(need[tr.getAttribute('data-education-key')]) || 0 };
+        }).filter((r) => r.a);
+        if (!rows.length) return;
+        for (const r of rows) if (r.need) r.a.insertAdjacentHTML('afterend', ` <b class="lwp-course-need">🛑 dir fehlen ${r.need}</b>`);
+        const areas = [...new Set(rows.map((r) => r.area).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'de'));
+        const bar = document.createElement('div');
+        bar.id = 'lwp-courses';
+        bar.style.cssText = 'display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:8px 0';
+        bar.innerHTML = `<span title="Wachenplaner">📋</span><input type="search" class="form-control input-sm" placeholder="🔎 Lehrgang, Schule, Name …" aria-label="Lehrgänge durchsuchen" style="width:220px">
+            ${areas.length > 1 ? `<select class="form-control input-sm" aria-label="Bereich" style="width:auto"><option value="">Alle Bereiche</option>${areas.map((x) => `<option>${esc(x)}</option>`).join('')}</select>` : ''}
+            ${rows.some((r) => r.need) ? '<label style="font-weight:normal;margin:0"><input type="checkbox"> nur was mir fehlt</label>' : ''}<span data-info></span>`;
+        const draw = () => {
+            const sel = bar.querySelector('select'); const chk = bar.querySelector('input[type="checkbox"]');
+            const f = { q: bar.querySelector('input[type="search"]').value, area: sel ? sel.value : '', need: !!chk && chk.checked };
+            let n = 0;
+            for (const r of rows) { const on = courseRowVisible(r, f); r.tr.style.display = on ? '' : 'none'; if (on) n++; }
+            bar.querySelector('[data-info]').textContent = n === rows.length ? `${pl(n, 'Lehrgang', 'Lehrgänge')}` : n ? `${n} von ${rows.length}` : '⚠️ Kein Lehrgang passt.';
+        };
+        bar.addEventListener('input', draw);
+        bar.addEventListener('change', draw);
+        table.before(bar);
+        draw();
+    }
+    // ---------------------------------------------------------------
+    // „Wer kann was?“ (v0.66.0): Ausbildung wählen → Wachen mit passendem Personal (Reiter Wachen → Personal), nur lesen
+    // Quelle: gelesene Personallisten (lwp_train). Frei = hat die Ausbildung und ist an kein Fahrzeug gebunden.
+    // ---------------------------------------------------------------
+    // → { rows: [{ b, n, free (null = unbekannt), kurs, vehs: [[Fahrzeug, Personen]], need, exts: [{ ext, n }] }], unknown, sum }
+    function whoCan(key, buildings, vehByBuilding, train, catalog) {
+        const rows = [];
+        let unknown = 0;
+        for (const b of buildings || []) {
+            if (!trainingsForType(catalog, b.building_type).some((s) => s.key === key)) continue;
+            const t = (train || {})[b.id];
+            if (!t || !t.counts) { unknown++; continue; }
+            const n = t.counts[key] || 0;
+            const kurs = (t.inTraining || {})[key] || 0;
+            const vs = vehByBuilding[b.id] || [];
+            const need = crewDemand(emptyPlan(), vs, catalog).trainings[key] || 0;
+            const exts = extensionVehicleNeeds(b, vs, catalog).filter((x) => x.trainings[key]).map((x) => ({ ext: x.ext, n: x.trainings[key] }));
+            if (!n && !kurs) continue;
+            const vehs = Object.entries(t.bound || {}).map(([c, x]) => [c, (x.keys || {})[key] || 0]).filter(([, x]) => x);
+            rows.push({ b, n, kurs, need, exts, vehs, free: t.bound ? Math.max(0, n - vehs.reduce((s, x) => s + x[1], 0)) : null });
+        }
+        rows.sort((a, b) => (b.free ?? -1) - (a.free ?? -1) || b.n - a.n || String(a.b.caption).localeCompare(String(b.b.caption), 'de', { numeric: true }));
+        return { rows, unknown, sum: { n: rows.reduce((s, r) => s + r.n, 0), free: rows.reduce((s, r) => s + (r.free || 0), 0) } };
+    }
+    function whoCanHtml() {
+        const types = [...new Set((ov.buildings || []).map((b) => b.building_type))];
+        const keys = [...new Set(types.flatMap((t) => trainingsForType(ov.catalog, t).map((s) => s.key)))].map((k) => [k, trainingCaption(ov.catalog, k)])
+            .map(([k, c], i, l) => [k, l.some((x) => x[0] !== k && x[1] === c) ? `${c} (${types.filter((t) => trainingsForType(ov.catalog, t).some((s) => s.key === k)).map((t) => typeCaption(ov.catalog, t)).slice(0, 2).join(', ')})` : c]) // gleicher Name, andere Schule
+            .sort((a, b) => a[1].localeCompare(b[1], 'de'));
+        const sel = `<label style="font-weight:normal">Ausbildung <select class="form-control input-sm" data-lwp-who style="display:inline-block;width:auto;max-width:100%"><option value="">– wählen –</option>${keys.map(([k, c]) => `<option value="${esc(k)}"${k === ov.who ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></label>`;
+        if (!ov.who) return sel;
+        const w = whoCan(ov.who, ov.buildings, ov.vehByBuilding, ov.train, ov.catalog);
+        const line = (r) => {
+            const known = r.exts.reduce((s, x) => s + x.n, 0);
+            const ext = r.exts.map((x) => `${r.free === null ? '❔' : r.free >= known ? '✅' : '🛑'} Ausbau „${esc(x.ext)}“ braucht ${x.n}`);
+            const info = [r.kurs && `⏳ ${r.kurs} im Lehrgang`, r.need && `Fahrzeuge hier brauchen ${r.need}`, r.vehs.length && `gebunden: ${r.vehs.map(([c, n]) => `${esc(c)} (${n})`).join(', ')}`, ...ext].filter(Boolean).join(' · ');
+            return statusLine(r.free === null ? 'unk' : r.free ? 'ok' : r.n ? 'warn' : 'wip', `${stationLink(r.b)}: <b>${r.free === null ? `${r.n}, frei unbekannt` : `${r.free} frei`}</b>${r.free === null ? '' : ` von ${r.n}`}${info ? ` <span class="lwp-sub">${info}</span>` : ''}`);
+        };
+        return `${sel}
+            <p style="margin:8px 0"><b>${pl(w.sum.n, 'Person', 'Personen')} in ${pl(w.rows.filter((r) => r.n).length, 'Wache', 'Wachen')}, davon ${w.sum.free} frei</b>${w.rows.some((r) => r.free === null) ? ' <span class="lwp-sub">(❔ = Personalliste zu alt, „Personal prüfen“ klicken)</span>' : ''}</p>
+            ${w.rows.map(line).join('') || statusLine('unk', 'In den gelesenen Wachen hat das niemand.')}
+            ${w.unknown ? statusLine('unk', `${pl(w.unknown, 'Wache', 'Wachen')} noch nicht gelesen.`, '<button type="button" class="btn btn-default btn-xs" data-lwp-wholoads>👥 Jetzt lesen</button>') : ''}
+            <p class="lwp-sub">Frei = an kein Fahrzeug gebunden. Stand der zuletzt gelesenen Personallisten.</p>`;
+    }
+    async function whoLoad(btn) {
+        const ids = ov.buildings.filter((b) => trainingsForType(ov.catalog, b.building_type).some((s) => s.key === ov.who) && !((ov.train || {})[b.id] || {}).counts).map((b) => b.id);
+        btn.disabled = true;
+        let i = 0;
+        for (const id of ids) {
+            btn.textContent = `lädt ${++i}/${ids.length} …`;
+            try { await fetchTrainingCounts(id); } catch (e) { console.warn('[Wachenplaner] Personal nicht lesbar', id, e); }
+            await new Promise((r) => setTimeout(r, 250)); // Spielserver schonen
+        }
+        computeEntries();
+        renderKeepScroll();
+    }
+    // ---------------------------------------------------------------
+    // Einsatzfenster: lange Patientenlisten einklappen (v0.66.0)
+    // Ab 7 Patienten stehen zuerst nur die da, die etwas Besonderes verlangen (Hinweis im Kasten, z. B. Notarzt). Ein Klick zeigt alle.
+    // Im Spiel geprüft 25.12.2026: #patient_full_view mit .mission_patient, daneben der Knopf des Spiels input#toggle_button.
+    // Versteckt wird nur per CSS – die Kästen bleiben auf der Seite, der Rettungsdienst-Vorschlag zählt sie weiter.
+    // ---------------------------------------------------------------
+    const PAT_FOLD_FROM = 7;
+    function initPatientFold() {
+        const first = document.querySelector('.mission_patient');
+        const view = document.getElementById('patient_full_view') || (first && first.parentElement);
+        if (!first || !view || view.querySelectorAll('.mission_patient').length < PAT_FOLD_FROM) return;
+        const st = document.createElement('style');
+        st.textContent = '.lwp-pat-fold .mission_patient:not(:has(.alert)){display:none!important}';
+        document.head.appendChild(st);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.id = 'lwp-patfold';
+        btn.className = 'btn btn-default btn-xs';
+        btn.style.cssText = 'display:block;clear:both;margin:4px 0';
+        let fold = true;
+        const draw = () => {
+            view.classList.toggle('lwp-pat-fold', fold);
+            const n = view.querySelectorAll('.mission_patient').length;
+            const hid = view.querySelectorAll('.mission_patient:not(:has(.alert))').length;
+            btn.textContent = fold ? `▸ Alle ${n} Patienten zeigen (${hid} eingeklappt)` : '▾ Patienten einklappen';
+            btn.setAttribute('aria-expanded', String(!fold));
+        };
+        btn.addEventListener('click', () => { fold = !fold; draw(); });
+        view.prepend(btn); // im Block des Spiels: blendet er die Patienten ganz aus, verschwindet auch dieser Knopf
+        draw();
+        // Das Spiel ergänzt Patienten live → Zahl nachziehen
+        new MutationObserver(draw).observe(view, { childList: true });
+    }
     // Abgleich zwischen Geräten (nur mit Schlüssel): Hauptseite im Hintergrund (und alle 10 Min. fürs Einsatz-Protokoll), Wachenseite kurz abwarten (max. 4 s),
     // damit der Plan-Editor nicht mit einem veralteten Plan startet
     const syncFirst = (fn) => Promise.race([syncNow().catch(() => null), new Promise((r) => setTimeout(r, 4000))]).then(fn, fn);
     if (missionMatch || missionAlarmMatch) initExpansionChain((missionMatch || missionAlarmMatch)[1]);
-    if (!IS_MESSAGE && !missionAlarmMatch && featOn('swchain') && (!IS_MAIN || window.top !== window.self)) initSprechwunsch().catch(() => null);
-    if (IS_MAIN) { addMenuEntry(); if (featOn('credits')) initCreditsInfo(); if (featOn('swcount') || featOn('mapnotice')) initSprechCounter(); initFmsWatch(); if (featOn('calllist')) initCallList().catch(() => null); if (featOn('bfilter')) initBuildingFilter().catch(() => null); if (featOn('chat')) initChatExtras().catch(() => null); if (featOn('texts')) initChatTexts(); applyDarkMap(featOn('darkmap')); initExpansions(); initNewBuildingMemory().catch(() => null); if (featOn('notice')) initStartNotice(); initMissionSeen(); initBuildSpacing(); if (featOn('activity')) initAllianceActivityAuto(); syncNow().catch(() => null); setInterval(() => syncNow().catch(() => null), 10 * 60 * 1000); }
+    if (!IS_MESSAGE && !IS_COURSES && !missionAlarmMatch && featOn('swchain') && (!IS_MAIN || window.top !== window.self)) initSprechwunsch().catch(() => null);
+    if (IS_MAIN) { addMenuEntry(); initMissionSignal(); if (featOn('creditsplit')) initMissionLog(); if (featOn('newcourses')) initCourseWatch(); if (featOn('credits')) initCreditsInfo(); if (featOn('swcount') || featOn('mapnotice')) initSprechCounter(); initFmsWatch(); if (featOn('calllist')) initCallList().catch(() => null); if (featOn('bfilter')) initBuildingFilter().catch(() => null); if (featOn('chat')) initChatExtras().catch(() => null); if (featOn('texts')) initChatTexts(); applyDarkMap(featOn('darkmap')); initExpansions(); initNewBuildingMemory().catch(() => null); if (featOn('notice')) initStartNotice(); initMissionSeen(); initBuildSpacing(); if (featOn('activity')) initAllianceActivityAuto(); syncNow().catch(() => null); setInterval(() => syncNow().catch(() => null), 10 * 60 * 1000); }
     else if (missionAlarmMatch) { /* nur Kette (oben) */ }
     else if (LEVEL_HASH) initLevel();
-    else if (BUY_HASH) initBuy();
+    else if (buyMatch) { if (BUY_HASH) initBuy(); if (featOn('market')) initMarket().catch(() => null); }
+    else if (IS_COURSES) { if (featOn('coursetools')) initCourseList(); }
     else if (assignMatch) initAssign();
-    else if (missionMatch) { initMission(); (featOn('mextra') ? initMissionExtras().catch(() => null) : Promise.resolve()).then(initArrival).catch(() => null); }
+    else if (missionMatch) { initMission(); if (featOn('patfold')) initPatientFold(); (featOn('mextra') ? initMissionExtras().catch(() => null) : Promise.resolve()).then(initArrival).catch(() => null); }
     else if (IS_VEHICLE_FORM) prefillVehicleForm();
     else if (IS_ALLIANCE_MEMBERS) { if (featOn('activity')) initAllianceActivity(); }
     else if (IS_MESSAGE) { if (featOn('texts')) initMessageTexts(); }
-    else if (IS_SW_PAGE) { if (featOn('swhospital')) initSwHospitalHint(); } // Fahrzeugseite: Sprechwunsch-Kette (oben) + ⭐ Krankenhaus-Tipp
+    else if (IS_SW_PAGE) { if (featOn('swhospital')) initSwHospitalHint(); if (featOn('targets')) initTargetTools(); } // Fahrzeugseite: Sprechwunsch-Kette (oben) + ⭐ Krankenhaus-Tipp
     else syncFirst(init);
 })();
