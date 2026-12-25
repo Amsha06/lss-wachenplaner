@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.67.3
+// @version      0.68.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @license      Eigene Lizenz, siehe LICENSE.md
 // @match        https://www.leitstellenspiel.de/
@@ -2132,18 +2132,9 @@
 .lwp-line-act{margin-left:auto;white-space:nowrap;display:flex;gap:4px}
 .lwp-section{margin:4px 0 14px}
 .lwp-section>summary{cursor:pointer;font-weight:600;font-size:13px;padding:4px 0}
-.lwp-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;padding:12px 0}
-.lwp-tile{display:block;padding:10px 12px;border:1px solid var(--lwp-line);border-left:4px solid var(--lwp-unk);border-radius:0 6px 6px 0;color:inherit!important;text-decoration:none!important}
-.lwp-tile:hover{background:rgba(127,127,127,.08)}
-.lwp-tile.is-bad{border-left-color:var(--lwp-red)}.lwp-tile.is-ok{border-left-color:var(--lwp-ok)}.lwp-tile.is-warn,.lwp-tile.is-wip{border-left-color:var(--lwp-wip)}
-.lwp-tile-head{font-size:12px;display:flex;align-items:center;gap:6px}
-.lwp-tile-head span:last-child{opacity:.75}
-.lwp-tile-sym{font-size:20px;line-height:1}
-.lwp-tile b{display:block;font-size:20px;line-height:1.3}
-.lwp-tile .lwp-sub{margin-top:2px}
 .lwp-cal-time{flex:0 0 58px;font-variant-numeric:tabular-nums;font-weight:600;opacity:.85}
 .lwp-cal-ok{color:var(--lwp-ok);opacity:1}
-.lwp-cal-wip{color:var(--lwp-wip);opacity:1}
+.lwp-cal-wip{color:#8A5F00;opacity:1}.lwp-dark .lwp-cal-wip{color:var(--lwp-wip)}
 .lwp-cal-unk{color:var(--lwp-unk)}
 .lwp-cal-mark{font-size:13px;margin-left:4px}
 .lwp-tabs{display:flex;gap:2px;padding:8px 15px 0;border-bottom:1px solid var(--lwp-line)}
@@ -2172,7 +2163,6 @@
 .lwp-toolbar{padding:6px 8px}
 .lwp-line{flex-wrap:wrap}
 .lwp-line-act{white-space:normal;flex-wrap:wrap;margin-left:22px}
-.lwp-tiles{grid-template-columns:1fr}
 }
 @media (max-height:520px){
 .lwp-modal{top:1%;bottom:1%;overflow:auto}
@@ -2285,14 +2275,11 @@ details.lwp-da-sec summary{cursor:pointer}
 /* Hinweiszeilen, Kacheln, Kästen */
 .lwp-line{padding:7px 11px;border-radius:0 var(--lwp-r) var(--lwp-r) 0;font-size:12.5px;margin-bottom:6px}
 .lwp-warn,.lwp-diag,.lwp-ready,.lwp-cost{border-radius:0 var(--lwp-r) var(--lwp-r) 0;padding:8px 12px}
-.lwp-tiles{gap:12px;padding:14px 0}
-.lwp-tile{padding:12px 14px;border-radius:var(--lwp-r);border:1px solid var(--lwp-line);border-left-width:5px;transition:background .12s}
-.lwp-tile b{font-size:22px}
 .lwp-chip{border-radius:10px;padding:0 8px}
 .lwp-section-box{border-radius:var(--lwp-r)!important}
 .lwp-empty{font-size:13px;opacity:.8;margin:14px 0}
 .lwp-sub{font-size:12px;opacity:.7}
-@media (prefers-reduced-motion:reduce){.lwp-tabs a,.lwp-tile{transition:none}}
+@media (prefers-reduced-motion:reduce){.lwp-tabs a{transition:none}}
 @media (max-width:760px){.lwp-kpi{min-width:0;flex:1 1 40%}.lwp-tabs{padding:6px 8px 0}.lwp-scroll{padding:4px 8px 12px}}
 /* Reiter Wachen: offene Punkte als Liste mit Bezeichnung links */
 .lwp-details{font-size:12px;line-height:1.5}
@@ -2317,10 +2304,6 @@ details.lwp-da-sec summary{cursor:pointer}
 .lwp-card.lwp-dark a:hover{color:#b3ceff}
 .lwp-card.lwp-dark a[data-lwp-tab],.lwp-card.lwp-dark a[data-lwp-group]{color:#c9cdd3}
 .lwp-card.lwp-dark a[data-lwp-group].is-active{color:#fff}
-.lwp-subtabs{display:flex;flex-wrap:wrap;gap:6px;padding:8px 16px 0}
-.lwp-subtabs .btn{padding:4px 10px}
-.lwp-subtabs .btn[aria-pressed=true]{font-weight:700;text-decoration:underline}
-@media (max-width:760px){.lwp-subtabs{padding:6px 8px 0}}
 .lwp-card.lwp-dark a[data-lwp-tab].active,.lwp-card.lwp-dark .active>a[data-lwp-tab],.lwp-card.lwp-dark a[data-lwp-tab][aria-selected=true]{color:#fff}
 .lwp-card.lwp-dark .btn:not(.btn-success):not(.btn-danger):not(.btn-primary){background:#2d3035;color:#e8e8e8;border-color:#4a4f57}
 .lwp-card.lwp-dark .btn:not(.btn-success):not(.btn-danger):not(.btn-primary):hover{background:#383c42}
@@ -2340,12 +2323,119 @@ details.lwp-da-sec summary{cursor:pointer}
 .lwp-rowsec[open]>summary{margin-bottom:4px;opacity:.75}
 .lwp-moneysec>summary{display:flex;gap:10px;padding:5px 0}
 [data-lwp-sec^="feat-"] td:nth-child(1){width:96px}[data-lwp-sec^="feat-"] td:nth-child(2){width:34%}
-.lwp-allsec{margin-left:auto;align-self:center;white-space:nowrap}
-.lwp-tiles-ok{display:flex;flex-wrap:wrap;gap:8px;padding:0 0 12px}
-.lwp-tile.is-small{padding:5px 10px;font-size:12.5px;border-left-width:4px}
-.lwp-tile.is-small b{display:inline;font-size:12.5px}
+.lwp-allsec{margin-left:auto;align-self:center;white-space:nowrap;padding-right:12px}
 .lwp-card .lwp-usebar{display:inline-block;width:60px;height:7px;border-radius:4px;background:var(--lwp-soft);vertical-align:middle;position:relative;overflow:hidden;margin-right:4px}
 .lwp-card .lwp-usebar::after{content:'';position:absolute;left:0;top:0;bottom:0;width:var(--p);background:var(--lwp-red)}
+/* ===== v0.68.0 (Auswahl des Nutzers 25.12.2026: Übersicht D, Wachen D, Handy B) =====
+   Rot steht nur noch für Probleme und den Kopf: Abschnitte, Pfeile und Balken sind neutral. */
+.lwp-card{--lwp-mark:#c3c8ce;--lwp-arrow:#6b7178;--lwp-badbg:#fbdcdc;--lwp-warnbg:#fbedc2;--lwp-headbg:#f1f2f4;--lwp-open:#fbe0b0}
+.lwp-card.lwp-dark{--lwp-mark:#5a616a;--lwp-arrow:#aab0b7;--lwp-badbg:#5a2629;--lwp-warnbg:#4d3f15;--lwp-headbg:#33383d;--lwp-open:#6b4d10}
+.lwp-group-head,.lwp-section>summary,.lwp-tplgroup-head{border-left-color:var(--lwp-mark)}
+.lwp-cost{border-left-color:var(--lwp-info)}
+.lwp-card summary::before{color:var(--lwp-arrow)}
+.lwp-card summary:focus-visible{outline-color:var(--lwp-info)}
+.lwp-lvlbar i,.lwp-card .lwp-usebar::after{background:var(--lwp-info)}
+/* Hinweise in einer Zeile */
+.lwp-modal>.lwp-notice{flex:none;margin:8px 16px 0;border-radius:var(--lwp-r);background:rgba(224,161,0,.14);font-size:12.5px}
+.lwp-notice>summary{padding:5px 12px}
+.lwp-notice .lwp-warn,.lwp-notice .lwp-diag{margin:0 10px 8px;border-radius:var(--lwp-r);border-left:none}
+/* Reiterzeile */
+.lwp-navrow{flex:none;display:flex;border-bottom:1px solid var(--lwp-line)}
+.lwp-navrow .lwp-tabs{border-bottom:none;flex:1 1 auto}
+.lwp-tabs i{font-style:normal}
+.lwp-tab-s,.lwp-headmore{display:none!important}
+.lwp-headmenu{display:flex;gap:6px}
+/* Unterreiter als zusammenhängende Leiste */
+.lwp-subtabs{box-sizing:border-box;flex:none;align-self:flex-start;display:flex;gap:2px;max-width:calc(100% - 32px);margin:10px 16px 0;padding:3px;border-radius:9px;background:rgba(127,127,127,.15)}
+.lwp-subtabs button{flex:none;padding:5px 13px;border:none;border-radius:7px;background:none;color:inherit;font:inherit;white-space:nowrap;cursor:pointer}
+.lwp-subtabs button:hover{background:var(--lwp-hover)}
+.lwp-subtabs button.is-active{background:var(--lwp-bg);font-weight:700;box-shadow:0 1px 3px rgba(0,0,0,.3)}
+/* Kennzahlen der Wachen-Liste in einer Zeile */
+.lwp-modal>.lwp-kpis{flex:none;gap:4px 22px;padding:10px 16px 0}
+.lwp-modal>.lwp-kpis .lwp-kpi{flex:none;min-width:0;padding:0;background:none}
+.lwp-modal>.lwp-kpis .lwp-kpi b{display:inline;font-size:15px;margin-right:4px;color:inherit}
+.lwp-modal>.lwp-kpis .lwp-kpi span{font-size:13px;opacity:.85}
+.lwp-ntiles{display:none}
+/* Übersicht: vier Themenkästen */
+.lwp-boxes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start;margin-top:10px}
+.lwp-boxcol{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+.lwp-sub.lwp-cal-ok,.lwp-sub.lwp-cal-wip{opacity:1}.lwp-dark .lwp-cal-ok{color:#6fcf97}
+.lwp-dark .lwp-subtabs button.is-active{background:#565d66;color:#fff}
+.lwp-box{border:1px solid var(--lwp-line);border-radius:10px;overflow:hidden}
+.lwp-card .lwp-box>summary{display:flex;align-items:center;gap:7px;padding:9px 14px;font-size:14px;background:var(--lwp-headbg)}
+.lwp-box.is-bad>summary{background:var(--lwp-badbg)}.lwp-box.is-warn>summary{background:var(--lwp-warnbg)}
+.lwp-box>summary em{margin-left:auto;font-style:normal;font-size:12.5px;text-align:right}
+.lwp-box-body{padding:4px 14px 10px}
+.lwp-box .lwp-line{margin:0;padding:7px 0;border-left:none;border-radius:0;border-bottom:1px solid var(--lwp-line);background:none;font-size:13px}
+.lwp-box .lwp-line-text a b{font-weight:600}
+.lwp-box-sub{margin:10px 0 0;font-size:12px;font-weight:700;opacity:.75}
+.lwp-box-more{margin:7px 0 0}
+.lwp-box .lwp-delta{display:inline;margin:0 0 0 4px}
+.lwp-box .lwp-section{margin:8px 0 0}
+.lwp-box .lwp-section>summary{font-size:13px;font-weight:600;border-left:none;padding:4px 0}
+.lwp-box .lwp-group{margin-top:8px}
+.lwp-box .lwp-group-head{margin:0;padding:0;border-left:none;font-size:12px;opacity:.75}
+.lwp-box .lwp-row{padding:6px 0}
+.lwp-box .lwp-empty{margin:8px 0}
+.lwp-box table{display:block;overflow-x:auto}
+/* Wachen: ein Feld je Bereich */
+.lwp-mxtable .lwp-mx{text-align:center;padding-left:4px;padding-right:4px}
+.lwp-mxtable .lwp-mxrow>td{border-bottom:none;padding-bottom:2px}
+.lwp-mxtable .lwp-mxdet>td{padding-top:0;padding-bottom:8px}
+.lwp-mxtable tbody tr:hover td{background:none}
+.lwp-mx.is-open span{display:inline-block;min-width:26px;padding:1px 7px;border-radius:5px;background:var(--lwp-open);font-weight:700}
+.lwp-mx.is-ok span{color:var(--lwp-ok);font-weight:700}.lwp-dark .lwp-mx.is-ok span{color:#6fcf97}
+.lwp-mx.is-none span{opacity:.45}
+.lwp-mxcost{font-weight:600}
+.lwp-mxkey{margin:8px 0 0}
+@media (max-width:900px){.lwp-boxes{grid-template-columns:minmax(0,1fr)}.lwp-boxcol{display:contents}[data-lwp-sec="kal"]{order:1}[data-lwp-sec="st-wachen"]{order:2}}
+@media (max-width:760px){
+/* Handy: volle Fläche, eine Kopfzeile, Reiter unten am Rand */
+.lwp-card.lwp-modal{top:0;left:0;right:0;bottom:0;border-radius:0}
+.lwp-modal .lwp-head{flex-wrap:nowrap;padding:8px 10px;position:relative}
+.lwp-modal .lwp-title{font-size:15px}
+.lwp-modal .lwp-head-money{flex:0 1 auto;order:0;margin:0 auto 0 4px;white-space:nowrap}
+.lwp-modal .lwp-head-money .lwp-head-sub{display:none}
+.lwp-modal .lwp-head-chips .btn{padding:4px 11px}
+.lwp-headmore{display:inline-block!important}
+.lwp-headmenu{display:none}
+.lwp-head-chips.is-open .lwp-headmenu{display:flex;position:absolute;right:10px;top:100%;z-index:6;padding:8px;border-radius:0 0 8px 8px;background:var(--lwp-red);box-shadow:0 6px 14px rgba(0,0,0,.35)}
+.lwp-modal>.lwp-notice{margin:8px 10px 0}
+.lwp-modal>.lwp-notice:not([open])>summary .lwp-notice-text{display:none}
+.lwp-navrow{display:contents}
+.lwp-allsec{align-self:flex-end;margin:4px 0 0;padding-right:6px}
+.lwp-modal .lwp-navrow .lwp-tabs{order:9;flex:none;position:sticky;bottom:0;z-index:5;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:0;padding:0 2px env(safe-area-inset-bottom,0);background:var(--lwp-bg);border-top:1px solid var(--lwp-mark)}
+.lwp-modal .lwp-tabs a{padding:5px 0 7px;border-radius:0;border-bottom:none;border-top:3px solid transparent;text-align:center;font-size:10.5px;line-height:1.3;opacity:.85}
+.lwp-modal .lwp-tabs a.is-active{border-top-color:var(--lwp-red)}
+.lwp-tabs i{display:block;font-size:19px;line-height:1.35}
+.lwp-tab-l{display:none}.lwp-tab-s{display:inline!important}
+.lwp-subtabs{max-width:calc(100% - 20px);margin:8px 10px 0;overflow-x:auto;scrollbar-width:none}
+.lwp-subtabs::-webkit-scrollbar{display:none}
+.lwp-subtabs button{padding:7px 12px}
+.lwp-modal>.lwp-kpis{gap:2px 14px;padding:8px 10px 0}
+.lwp-ntiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px}
+.lwp-ntile{display:block;padding:8px 11px;border:1px solid var(--lwp-line);border-radius:8px;background:var(--lwp-headbg);color:inherit!important;text-decoration:none!important}
+.lwp-ntile.is-bad{background:var(--lwp-badbg)}.lwp-ntile.is-warn{background:var(--lwp-warnbg)}
+.lwp-ntile span{display:block;font-size:12px}.lwp-ntile b{display:block;font-size:18px;line-height:1.3}.lwp-ntile small{display:block;font-size:11.5px;opacity:.85}
+.lwp-box .lwp-line:has([data-lwp-fact=crew]),.lwp-box .lwp-line:has([data-lwp-fact=train]),.lwp-box .lwp-line:has([data-lwp-fact=off]),.lwp-box .lwp-line:has([data-lwp-fact=aus]),.lwp-box .lwp-line:has([data-lwp-fact=plan]),.lwp-box .lwp-line:has([data-lwp-fact=warn]){display:none}
+.lwp-box-body{padding:2px 10px 10px}
+.lwp-box .lwp-line{flex-wrap:nowrap}
+.lwp-box .lwp-line-act{margin-left:auto}
+/* Wachen-Liste: je Wache ein Block, nur was offen ist als Schild mit Namen */
+.lwp-mxtable,.lwp-mxtable tbody{display:block}.lwp-mxtable thead{display:none}
+.lwp-mxtable .lwp-mxrow{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:flex-start;padding:10px 10px 2px}
+.lwp-mxtable .lwp-mxrow>td{padding:0}
+.lwp-mxtable .lwp-mxname{flex:1 1 calc(100% - 130px);min-width:0;max-width:calc(100% - 110px)}
+.lwp-mxtable .lwp-mxcost{order:1;margin-left:auto}
+.lwp-mxtable .lwp-mx{display:none}
+.lwp-mxtable .lwp-mx.is-open,.lwp-mxtable .lwp-mx.is-unk{order:2;display:block;padding:1px 8px;border-radius:5px;background:var(--lwp-open);font-size:12px}
+.lwp-mxtable .lwp-mx.is-open::before,.lwp-mxtable .lwp-mx.is-unk::before{content:attr(data-l) ' '}
+.lwp-mxtable .lwp-mx.is-open span{min-width:0;padding:0;background:none}
+.lwp-mxtable .lwp-mxdet{display:block;border-bottom:1px solid var(--lwp-line)}
+.lwp-mxtable .lwp-mxdet>td:first-child{display:none}
+.lwp-mxtable .lwp-mxdet>td{display:block;padding:2px 10px 10px;border:none}
+.lwp-mxkey{display:none}
+}
 `;
 
     function injectStyles() {
@@ -2823,6 +2913,7 @@ details.lwp-da-sec summary{cursor:pointer}
                 needsTraining: rows.some((r) => r.group === 'Ausbildungen'),
                 open: rows.filter((r) => !r.done),
                 openN: openCount(rows),
+                groups: groupCounts(rows),
                 warns: buildingWarnings(b, ov.catalog, ov.vehByBuilding[b.id] || [], ov.train[b.id] || null),
                 steps,
                 cost,
@@ -2885,11 +2976,26 @@ details.lwp-da-sec summary{cursor:pointer}
         return lines;
     }
 
-    // Eine Zeile je Wache: „Fahrzeuge 13 · Erweiterungen 5“, Einzelheiten beim Aufklappen
-    function openSummary(open) {
-        const n = new Map();
-        for (const r of open) { const g = r.unknown ? '❔ Ausbildungsstand' : r.group; n.set(g, (n.get(g) || 0) + 1); }
-        return [...n].map(([g, c]) => (g.startsWith('❔') ? `${g} nicht geladen` : `${g} ${c}`)).join(' · ');
+    // Spalten der Wachen-Liste (v0.68.0, Auswahl des Nutzers: „Tabelle mit einem Feld je Bereich“)
+    const WL_COLS = [['Ausbaustufe', 'Stufe'], ['Erweiterungen', 'Erweiterung'], ['Fahrzeuge', 'Fahrzeuge'], ['Stellplätze', 'Stellplätze'],
+        ['Ausstattung', 'Ausstattung'], ['Personal', 'Personal'], ['Ausbildungen', 'Ausbildung'], ['To-dos', 'To-do']];
+    // Je Bereich: wie viele Punkte offen (zählt wie openCount), wie viele unbekannt, wie viele insgesamt
+    function groupCounts(rows) {
+        const g = {};
+        for (const r of rows) {
+            const x = g[r.group] = g[r.group] || { open: 0, unknown: 0, total: 0 };
+            const n = r.count || 1;
+            x.total += n;
+            if (r.unknown) x.unknown += n; else if (!r.done) x.open += n;
+        }
+        return g;
+    }
+    // Ein Feld: Zahl = offen, ✔ = fertig, ❔ = Ausbildungsstand nicht geladen, – = nicht geplant (nie nur Farbe)
+    function groupCell(x, label) {
+        const kind = !x || !x.total ? 'none' : x.open ? 'open' : x.unknown ? 'unk' : 'ok';
+        const txt = { none: '–', open: x && x.open, unk: '❔', ok: '✔' }[kind];
+        const tip = { none: 'nicht geplant', open: `${x && x.open} offen`, unk: 'Ausbildungsstand nicht geladen', ok: 'fertig' }[kind];
+        return `<td class="lwp-mx is-${kind}" data-l="${label}" title="${label}: ${tip}"><span>${txt}</span></td>`;
     }
 
     function renderOverviewTable() {
@@ -2897,30 +3003,32 @@ details.lwp-da-sec summary{cursor:pointer}
         ov.el.querySelector('[data-lwp-ovsummary]').textContent = `${list.length} Wachen angezeigt`;
 
         const body = list.map((e) => {
-            const status = !e.hasPlan
-                ? '<span class="lwp-chip lwp-unk">kein Plan</span>'
-                : e.openN
-                    ? `<span class="lwp-chip lwp-bad">${e.openN} offen</span>`
-                    : '<span class="lwp-chip lwp-ok">erledigt</span>';
-            const warn = e.warns.length ? ` <span class="lwp-chip lwp-wip lwp-nomark" title="${esc(e.warns.map(warnText).join('\n'))}">${SYM.warn} ${e.warns.length}</span>` : '';
             const pk = freeParking(e.b, ov.vehByBuilding[e.b.id] || [], ov.catalog);
             // negativ = Rechnung passt für diesen Gebäudetyp nicht (im Spiel gesehen: SEG, Polizeihubschrauber) → lieber nichts zeigen
-            const park = !pk || pk.free < 0 ? '' : `<div class="lwp-sub" style="margin-top:3px" title="Stellplätze: ${pk.total - pk.free} von ${pk.total} belegt${pk.abTotal ? `, ${pk.abLabel} ${pk.abTotal - pk.abFree} von ${pk.abTotal}` : ''}">🅿️ ${pk.free > 0 ? `${pk.free} frei` : 'voll'}${pk.abTotal ? ` · ${pk.abLabel === 'Abrollbehälter' ? 'AB' : esc(pk.abLabel)} ${pk.abFree > 0 ? `${pk.abFree} frei` : 'voll'}` : ''}</div>`;
+            const park = !pk || pk.free < 0 ? '' : ` · <span title="Stellplätze: ${pk.total - pk.free} von ${pk.total} belegt${pk.abTotal ? `, ${pk.abLabel} ${pk.abTotal - pk.abFree} von ${pk.abTotal}` : ''}">🅿️ ${pk.free > 0 ? `${pk.free} frei` : 'voll'}${pk.abTotal ? ` · ${pk.abLabel === 'Abrollbehälter' ? 'AB' : esc(pk.abLabel)} ${pk.abFree > 0 ? `${pk.abFree} frei` : 'voll'}` : ''}</span>`;
             const details = [
                 ...e.warns.map((w) => `<div class="lwp-kv-warn">${w.ready ? SYM.ok : SYM.warn} ${esc(warnText(w))}</div>`),
                 ...groupedOpen(e.open),
             ].join('');
-            return `<tr>
-                <td><input type="checkbox" data-lwp-sel="${e.b.id}" ${ov.selected.has(String(e.b.id)) ? 'checked' : ''} aria-label="${esc(e.b.caption)} auswählen"></td>
-                <td><a href="/buildings/${e.b.id}" data-lwp-open="${e.b.id}"><b>${esc(e.b.caption)}</b></a><div class="lwp-sub">${esc(e.typeCaption)}${e.template ? `, Vorlage ${esc(e.template.name)}` : ''}</div></td>
-                <td style="white-space:nowrap">${status}${warn}${park}</td>
-                <td class="lwp-right">${e.cost.total ? fmtCredits(e.cost.total) : '<span class="lwp-sub">–</span>'}</td>
-                <td class="lwp-details">${details ? section(`wl-${e.b.id}`, esc([e.warns.length ? pl(e.warns.length, 'Hinweis', 'Hinweise') : '', openSummary(e.open)].filter(Boolean).join(' · ')), details, false, 'lwp-rowsec') : '<span class="lwp-sub">nichts offen</span>'}</td></tr>`;
+            const state = !e.hasPlan ? 'kein Plan' : e.openN ? `${e.openN} offen` : e.open.length ? 'Ausbildungsstand nicht geladen' : `${SYM.ok} alles erledigt`;
+            const sum = [e.warns.length ? `${SYM.warn} ${pl(e.warns.length, 'Hinweis', 'Hinweise')}` : '', state].filter(Boolean).join(' · ');
+            return `<tr class="lwp-mxrow">
+                <td class="lwp-mxsel"><input type="checkbox" data-lwp-sel="${e.b.id}" ${ov.selected.has(String(e.b.id)) ? 'checked' : ''} aria-label="${esc(e.b.caption)} auswählen"></td>
+                <td class="lwp-mxname"><a href="/buildings/${e.b.id}" data-lwp-open="${e.b.id}"><b>${esc(e.b.caption)}</b></a><div class="lwp-sub">${esc(e.typeCaption)}${e.template ? `, Vorlage ${esc(e.template.name)}` : ''}${park}</div></td>
+                ${WL_COLS.map(([g, label]) => groupCell(e.hasPlan ? e.groups[g] : null, label)).join('')}
+                <td class="lwp-right lwp-mxcost">${e.cost.total ? fmtCredits(e.cost.total) : '<span class="lwp-sub">–</span>'}</td></tr>
+            <tr class="lwp-mxdet"><td></td><td colspan="${WL_COLS.length + 2}" class="lwp-details">${details ? section(`wl-${e.b.id}`, sum, details, false, 'lwp-rowsec') : `<span class="lwp-sub">${sum}</span>`}</td></tr>`;
         }).join('');
 
         ov.el.querySelector('[data-lwp-ovbody]').innerHTML = body
-            || '<tr><td colspan="5"><p class="lwp-empty">Keine Wache passt zu diesen Filtern. Nimm einen Haken heraus oder leere die Suche.</p></td></tr>';
+            || `<tr><td colspan="${WL_COLS.length + 3}"><p class="lwp-empty">Keine Wache passt zu diesen Filtern. Nimm einen Haken heraus oder leere die Suche.</p></td></tr>`;
+        showSelection();
+    }
+    // Zahl der ausgewählten Wachen; ist etwas gewählt, klappt die Leiste „Vorlage zuweisen“ auf (ohne sich das zu merken)
+    function showSelection() {
         ov.el.querySelector('[data-lwp-selcount]').textContent = `${ov.selected.size} ausgewählt`;
+        const d = ov.el.querySelector('[data-lwp-sec="w-bulk"]');
+        if (d && ov.selected.size && !d.open) { d.dataset.lwpWas = '1'; d.open = true; }
     }
 
     // ---------- Vorlagen automatisch zuordnen ----------
@@ -3015,12 +3123,13 @@ details.lwp-da-sec summary{cursor:pointer}
                 <button class="btn btn-link btn-xs" data-lwp-selnone>Auswahl leeren</button>
                 <button class="btn btn-default btn-xs" data-lwp-autoopen style="margin-left:auto" title="Schlägt für jede Wache die passende Vorlage vor">Vorlagen automatisch zuordnen</button>
                 <button class="btn btn-default btn-xs" data-lwp-loadtrain title="Liest die Personalliste jeder Wache mit geplanten Ausbildungen">🎓 Ausbildungsstand laden</button>
-            </div>`)}</div>
+            </div>`, false)}</div>
             <div class="lwp-scroll">
-                <table class="lwp-table">
-                    <thead><tr><th></th><th>Wache</th><th>Status</th><th class="lwp-right">Credits bis Soll</th><th>Offen und Hinweise</th></tr></thead>
+                <table class="lwp-table lwp-mxtable">
+                    <thead><tr><th></th><th>Wache</th>${WL_COLS.map(([, label]) => `<th class="lwp-mx">${label}</th>`).join('')}<th class="lwp-right">Credits bis Soll</th></tr></thead>
                     <tbody data-lwp-ovbody></tbody>
                 </table>
+                <p class="lwp-sub lwp-mxkey">Zahl = so viele Punkte offen · ✔ fertig · ❔ Ausbildungsstand nicht geladen · – nicht geplant</p>
             </div>`;
     }
 
@@ -3105,11 +3214,11 @@ details.lwp-da-sec summary{cursor:pointer}
         const rows = steps.slice(0, n).map((s) => {
             sum += s.cost;
             const ok = ov.credits !== null && sum <= ov.credits;
-            return statusLine(ok ? 'ok' : 'wip', `<a href="/buildings/${s.b.id}" data-lwp-open="${s.b.id}">${esc(s.b.caption)}</a> · <span class="lwp-sub">${STEP_KIND[s.kind]}</span> ${esc(s.label)} · <b>${fmtCredits(s.cost)}</b> Credits${ok ? '' : ' (Kontostand reicht noch nicht)'}`,
+            return statusLine(ok ? 'ok' : 'wip', `<a href="/buildings/${s.b.id}" data-lwp-open="${s.b.id}">${esc(s.b.caption)}</a> · ${esc(s.label)} · <b>${fmtCredits(s.cost)}</b> Credits${ok ? '' : ' (Kontostand reicht noch nicht)'}`,
                 s.href ? `<a class="btn btn-default btn-xs" href="${esc(s.href)}" data-lwp-href="${esc(s.href)}">Öffnen</a>` : '');
         }).join('');
-        return section('st-schritte', `🧭 Nächste Schritte <span class="lwp-sub">(günstigste zuerst · ${steps.length} insgesamt)</span>`, `${rows}
-            <p><a href="#" data-lwp-tab="schritte">Alle ${steps.length} Schritte anzeigen →</a></p>`);
+        return `${rows}
+            <p class="lwp-box-more"><a href="#" data-lwp-tab="schritte">Alle ${steps.length} Schritte anzeigen →</a> <span class="lwp-sub">günstigste zuerst</span></p>`;
     }
     // Ausbau und Erweiterung direkt per Klick (wie „Ausbau & Dienst“, gleiche Rückfrage). Stufe: immer nur die nächste.
     function stepClickButton(s) {
@@ -3369,8 +3478,8 @@ details.lwp-da-sec summary{cursor:pointer}
         const seen = new Set();
         const all = [...quick, ...empty, ...train].filter((x) => !seen.has(x.id) && seen.add(x.id));
         if (!all.length) return '';
-        return section('st-crew', `👥 Besatzung – zuerst erledigen <span class="lwp-sub">(schnellste zuerst · ${all.length} insgesamt)</span>`, `${all.slice(0, n).map((x) => statusLine(x.lvl, x.html, x.act)).join('')}
-            <p><a href="#" data-lwp-tab="besatzung">Alle Besatzungs-Punkte anzeigen →</a></p>`);
+        return `${all.slice(0, n).map((x) => statusLine(x.lvl, x.html, x.act)).join('')}
+            <p class="lwp-box-more"><a href="#" data-lwp-tab="besatzung">Alle ${all.length} Besatzungs-Punkte anzeigen →</a></p>`;
     }
 
     // N1: Freie Schulräume jetzt belegen. Je Lehrgang (meiste Fehlende zuerst) so viele Räume wie nötig
@@ -3578,12 +3687,12 @@ details.lwp-da-sec summary{cursor:pointer}
                         if (box && ov.calEvents && ov.calEvents.length) box.outerHTML = kalenderHtml(); else renderKeepScroll();
                     });
             }
-            return section('kal', '📅 Kalender', '<p class="lwp-empty">⏳ Lade Lehrgänge und Bauten …</p>');
+            return themeBox('kal', '', '📅 Kalender', '', '<p class="lwp-empty">⏳ Lade Lehrgänge und Bauten …</p>');
         }
         const ev = ov.calEvents;
         const courses = ev.filter((e) => e.kind === 'course').length;
         const rest = ev.slice(5);
-        return section('kal', `📅 Kalender (${pl(courses, 'Lehrgangstermin', 'Lehrgangstermine')} · ${ev.length - courses} im Bau)`, `${calendarHtml(ev.slice(0, 5), 'data-lwp-open')}
+        return themeBox('kal', '', '📅 Kalender', `${pl(courses, 'Lehrgangstermin', 'Lehrgangstermine')} · ${ev.length - courses} im Bau`, `${calendarHtml(ev.slice(0, 5), 'data-lwp-open')}
             ${rest.length ? section('kal-rest', `… ${pl(rest.length, 'weiterer Termin', 'weitere Termine')}`, calendarHtml(rest, 'data-lwp-open'), false) : ''}
             <p class="lwp-sub" style="margin-top:8px"><button class="btn btn-default btn-xs" data-lwp-calreload>🔄 Neu</button> ✅ = reicht danach, 🛑 = reicht noch nicht (nach zuletzt geladenem Ausbildungsstand). „ca.“ = Bauende geschätzt.</p>`);
     }
@@ -3947,7 +4056,7 @@ details.lwp-da-sec summary{cursor:pointer}
         const last = GM_getValue(EXPORT_KEY, 0);
         if (last && Date.now() - last < EXPORT_REMIND) return '';
         const when = last ? `zuletzt am ${fmtDate(last)}` : 'noch nie';
-        return `<div class="lwp-warn" style="margin:8px 15px 0;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        return `<div class="lwp-warn" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
             <span>Deine Pläne wurden ${when} als Datei gesichert. Nur eine Datei schützt sie, wenn Chrome oder Tampermonkey neu installiert werden.</span>
             <button class="btn btn-default btn-xs" data-lwp-ovexport style="margin-left:auto">Jetzt als Datei sichern</button></div>`;
     }
@@ -4013,6 +4122,7 @@ details.lwp-da-sec summary{cursor:pointer}
         ['geld', '💰 Credits', [['geld', 'Credits']]],
         ['einstellungen', '⚙️ Einstellungen', [['einstellungen', 'Funktionen'], ['sicherung', 'Sicherung & Abgleich']]],
     ];
+    const TAB_SHORT = { einsaetze: 'Einsätze', einstellungen: 'Mehr' }; // Reiterleiste unten am Handy: schmale Namen
     const LASTSUB_KEY = 'lwp_lastsub'; // zuletzt offener Unterreiter je Hauptreiter (je Gerät)
     const groupOf = (tab) => TAB_GROUPS.find((x) => x[2].some((p) => p[0] === tab)) || TAB_GROUPS[0];
     // Klick auf einen Hauptreiter → welche Seite? Zuletzt offene, sonst die erste (rein, testbar)
@@ -4022,10 +4132,10 @@ details.lwp-da-sec summary{cursor:pointer}
     }
     function tabNav(body) {
         const g = groupOf(ov.tab);
-        const main = TAB_GROUPS.map(([id, label, pages]) => `<a href="#" class="${g[0] === id ? 'is-active' : ''}" data-lwp-group="${id}" data-lwp-pages="${pages.map((p) => p[0]).join(' ')}"${g[0] === id ? ' aria-current="page"' : ''}>${label}</a>`).join('');
-        const subs = g[2].length < 2 ? '' : `<nav class="lwp-subtabs" aria-label="Unterreiter">${g[2].map(([id, label]) => `<button type="button" class="btn btn-xs ${ov.tab === id ? 'btn-danger' : 'btn-default'}" data-lwp-tab="${id}" aria-pressed="${ov.tab === id}">${label}</button>`).join('')}</nav>`;
+        const main = TAB_GROUPS.map(([id, label, pages]) => `<a href="#" class="${g[0] === id ? 'is-active' : ''}" data-lwp-group="${id}" data-lwp-pages="${pages.map((p) => p[0]).join(' ')}"${g[0] === id ? ' aria-current="page"' : ''}>${((i) => `<i>${label.slice(0, i)}</i> <span class="lwp-tab-l">${label.slice(i + 1)}</span><span class="lwp-tab-s">${TAB_SHORT[id] || label.slice(i + 1)}</span>`)(label.indexOf(' '))}</a>`).join('');
+        const subs = g[2].length < 2 ? '' : `<nav class="lwp-subtabs" aria-label="Unterreiter">${g[2].map(([id, label]) => `<button type="button" class="${ov.tab === id ? 'is-active' : ''}" data-lwp-tab="${id}" aria-pressed="${ov.tab === id}">${label}</button>`).join('')}</nav>`;
         const all = !/data-lwp-sec=/.test(body) ? '' : '<span class="lwp-allsec"><button type="button" class="btn btn-link btn-xs" data-lwp-secall="1" title="Alle Themen dieser Seite aufklappen">▾ Alle auf</button><button type="button" class="btn btn-link btn-xs" data-lwp-secall="0" title="Alle Themen dieser Seite einklappen">▸ Alle zu</button></span>';
-        return `<nav class="lwp-tabs">${main}${all}</nav>${subs}`;
+        return `<div class="lwp-navrow"><nav class="lwp-tabs">${main}</nav>${all}</div>${subs}`;
     }
 
     // Reiter „Übersicht“ (Start): Kennzahlen als Kacheln, ein Klick springt in den passenden Reiter
@@ -4058,50 +4168,64 @@ details.lwp-da-sec summary{cursor:pointer}
         const refitNow = refits.reduce((s, r) => s + r.todo.length, 0);
         const refitCost = refits.reduce((s, r) => s + r.cost, 0);
         const delta = kpiDeltas({ crew: crewBad, train: missing, school: free, off: off.length, aus: aus.length, plan: openTotal, warn: warnTotal, refit: refitOpen });
-        let ti = 0;
-        const tileKeys = ['crew', 'train', 'school', 'off', 'aus', 'plan', 'warn', 'refit'];
-        const tile = (tab, level, head, big, sub) => {
-            const d = delta[tileKeys[ti++]];
-            // Erledigtes klein in eine eigene Zeile, damit die Probleme auffallen (Symbol + Text, nie nur Farbe)
-            if (level === 'ok') return { level, html: `<a href="#" class="lwp-tile is-ok is-small" data-lwp-tab="${tab}" title="${esc(sub)}${d ? ` · ${d}` : ''}"><span aria-hidden="true">${SYM.ok}</span> ${head}: <b>${big}</b></a>` };
-            return { level, html: `<a href="#" class="lwp-tile is-${level}" data-lwp-tab="${tab}">
-            <div class="lwp-tile-head"><span class="lwp-tile-sym" aria-hidden="true">${SYM[level]}</span> <span>${head}</span></div><b>${big}</b><div class="lwp-sub">${sub}</div>${d ? `<div class="lwp-delta">${d}</div>` : ''}</a>` };
-        };
+        // Jede Kennzahl von früher (Kacheln) steht jetzt als Zeile in ihrem Themenkasten, mit Sprung auf die passende Seite
+        const since = (k) => (delta[k] ? ` <span class="lwp-delta">${delta[k]}</span>` : '');
+        const fact = (key, tab, level, html) => statusLine(level, `<span data-lwp-fact="${key}">${html}${since(key)}</span>`, `<a href="#" class="btn btn-default btn-xs" data-lwp-tab="${tab}">Ansehen</a>`);
         const steps = nextStepsList();
-        const allTiles = [
-            tile('besatzung', crewBad ? 'bad' : crewUnk ? 'unk' : 'ok', 'Besatzung', crewBad ? pl(crewBad, 'Fahrzeug', 'Fahrzeuge') : 'in Ordnung',
-                crewBad ? `leer oder ohne Pflichtausbildung${crewUnk ? ` · ${crewUnk} unbekannt` : ''}` : crewUnk ? `${crewUnk} unbekannt – „Personal prüfen“` : 'alle geprüften Fahrzeuge passen'),
-            tile('besatzung', missing ? 'bad' : unknownStations ? 'unk' : 'ok', 'Ausbildung', missing ? pl(missing, 'Person', 'Personen') : 'kein Bedarf',
-                missing ? `fehlen an ${badGaps.length} Stellen${assignOnly ? ` · ${assignOnly}× nur zuweisen` : ''}` : unknownStations ? `${unknownStations} Wachen ungeprüft` : (assignOnly ? `${assignOnly}× genug da – nur zuweisen` : 'für vorhandene Fahrzeuge')),
-            tile('besatzung', free ? 'ok' : schools.length ? 'wip' : 'unk', 'Schulen', schools.length ? `${free} von ${rooms} Räumen frei` : 'keine eigene Schule',
-                schools.length ? `${schools.length} Schule${schools.length > 1 ? 'n' : ''}` : 'Verbandsschulen nutzen'),
-            tile('besatzung', off.length ? 'warn' : 'ok', 'Außer Dienst (Status 6)', pl(off.length, 'Fahrzeug', 'Fahrzeuge'), off.length ? `${offCrewed} davon mit Personal` : 'alle im Dienst'),
-            tile('dienst', aus.length ? 'warn' : 'ok', 'Ausbaubar', aus.length ? `${aus.length} Gebäude` : 'alles max.',
-                aus.length ? (affordable !== null ? `${affordable} sofort bezahlbar` : 'Stufen offen') : 'alle auf Höchststufe'),
-            tile('schritte', openTotal ? 'warn' : 'ok', 'Plan', `${openTotal} offene Punkte`, `${planned.length} Wachen geplant · davon ${steps.length} Schritte mit Kosten (${fmtCredits(costTotal)} Credits bis zum Soll)`),
-            tile('wachen', warnTotal ? 'warn' : 'ok', 'Hinweise', `${warnTotal} Wachen`, warnTotal ? 'Erweiterung nicht einsatzbereit u. Ä.' : 'keine'),
-            tile('umruesten', refitOpen ? 'warn' : 'ok', 'Umrüsten', refitOpen ? pl(refitOpen, 'Fahrzeug', 'Fahrzeuge') : 'alles fertig',
-                refitOpen ? `${refitNow} jetzt sinnvoll · ca. ${fmtCredits(refitCost)} Credits` : 'auf deinem Umrüst-Stand'),
-        ];
-        const order = ['bad', 'warn', 'wip', 'unk', 'off'];
-        const big = allTiles.filter((x) => x.level !== 'ok').sort((a, b) => order.indexOf(a.level) - order.indexOf(b.level));
-        const small = allTiles.filter((x) => x.level === 'ok');
         const toLoad = crewLoadIds().length;
-        return `
-            <div class="lwp-scroll">
-                ${big.length ? `<div class="lwp-tiles">${big.map((x) => x.html).join('')}</div>` : ''}
-                ${small.length ? `<div class="lwp-tiles-ok">${small.map((x) => x.html).join('')}</div>` : ''}
-                ${toLoad ? `<div class="lwp-mini" title="Personalliste fehlt oder ist älter als 1 Std. – Besatzung und Ausbildung dort ungenau">
-                    ${infoChip('unk', `👥 Personal veraltet: ${pl(toLoad, 'Wache', 'Wachen')}`)}
-                    <button class="btn btn-default btn-xs" data-lwp-crewload>Personal prüfen</button></div>` : ''}
-                ${lageStuckHtml()}
-                ${kalenderHtml()}
-                ${crewTopPreview(issues, gaps, 3)}
-                ${roomPlanHtml(gaps, 3)}
-                ${kursPreview(gaps, 3)}
-                ${nextStepsPreview(3, steps)}
-                ${lageKhHtml()}
-            </div>`;
+
+        // 1 · Personal
+        const crewLvl = crewBad ? 'bad' : crewUnk ? 'unk' : 'ok';
+        const trainLvl = missing ? 'bad' : unknownStations ? 'unk' : 'ok';
+        const persLvl = [crewLvl, trainLvl].includes('bad') ? 'bad' : [crewLvl, trainLvl].includes('unk') ? 'unk' : 'ok';
+        const personal = themeBox('st-personal', persLvl, 'Personal',
+            [crewBad ? pl(crewBad, 'Fahrzeug', 'Fahrzeuge') : '', missing ? pl(missing, 'Person', 'Personen') : ''].filter(Boolean).join(' · ') || (persLvl === 'ok' ? 'alles passt' : 'ungeprüft'),
+            `${fact('crew', 'besatzung', crewLvl, crewBad ? `<b>${pl(crewBad, 'Fahrzeug', 'Fahrzeuge')}</b> leer oder ohne Pflichtausbildung${crewUnk ? ` · ${crewUnk} unbekannt` : ''}` : crewUnk ? `Besatzung: ${crewUnk} unbekannt – „Personal prüfen“` : 'Besatzung: alle geprüften Fahrzeuge passen')}
+            ${fact('train', 'besatzung', trainLvl, missing ? `Ausbildung: <b>${pl(missing, 'Person', 'Personen')}</b> ${missing === 1 ? 'fehlt' : 'fehlen'} an ${pl(badGaps.length, 'Stelle', 'Stellen')}${assignOnly ? ` · ${assignOnly}× nur zuweisen` : ''}` : unknownStations ? `Ausbildung: ${pl(unknownStations, 'Wache', 'Wachen')} ungeprüft` : `Ausbildung: ${assignOnly ? `${assignOnly}× genug da – nur zuweisen` : 'kein Bedarf für vorhandene Fahrzeuge'}`)}
+            ${toLoad ? statusLine('unk', `<span title="Personalliste fehlt oder ist älter als 1 Std. – Besatzung und Ausbildung dort ungenau">👥 Personal veraltet: ${pl(toLoad, 'Wache', 'Wachen')}</span>`, '<button class="btn btn-default btn-xs" data-lwp-crewload>Personal prüfen</button>') : ''}
+            ${((x) => (x ? `<div class="lwp-box-sub">Zuerst erledigen</div>${x}` : ''))(crewTopPreview(issues, gaps, 3))}
+            ${roomPlanHtml(gaps, 3)}
+            ${kursPreview(gaps, 3)}`);
+
+        // 2 · Ausbau & Plan
+        const planLvl = openTotal || aus.length || refitOpen ? 'warn' : 'ok';
+        const plan = themeBox('st-plan', planLvl, 'Ausbau &amp; Plan', openTotal ? pl(openTotal, 'offener Punkt', 'offene Punkte') : 'nichts offen',
+            `${fact('plan', 'schritte', openTotal ? 'warn' : 'ok', `${pl(planned.length, 'Wache', 'Wachen')} geplant${costTotal ? ` · <b>${fmtCredits(costTotal)}</b> Credits bis zum Soll` : ' · nichts mehr zu bezahlen'}`)}
+            ${fact('aus', 'dienst', aus.length ? 'warn' : 'ok', aus.length ? `<b>${aus.length} Gebäude</b> ausbaubar${affordable !== null ? ` · ${affordable} sofort bezahlbar` : ''}` : 'Alle Gebäude auf Höchststufe')}
+            ${fact('refit', 'umruesten', refitOpen ? 'warn' : 'ok', refitOpen ? `<b>${pl(refitOpen, 'Fahrzeug', 'Fahrzeuge')}</b> umrüsten · ${refitNow} jetzt sinnvoll · ca. ${fmtCredits(refitCost)} Credits` : 'Umrüsten: alles fertig')}
+            ${((x) => (x ? `<div class="lwp-box-sub">Nächste Schritte</div>${x}` : ''))(nextStepsPreview(3, steps))}`);
+
+        // 4 · Wachen: Hinweise zuerst, darunter der Rest
+        const warnE = ov.entries.filter((e) => e.warns.length);
+        const wachen = themeBox('st-wachen', warnTotal || off.length ? 'warn' : 'ok', 'Wachen', warnTotal ? `${warnTotal} mit Hinweisen` : 'keine Hinweise',
+            `${fact('warn', 'wachen', warnTotal ? 'warn' : 'ok', warnTotal ? `${pl(warnTotal, 'Wache', 'Wachen')} mit Hinweisen` : 'Keine Wache mit Hinweisen')}
+            ${warnE.slice(0, 3).map((e) => statusLine('warn', `${stationLink(e.b)} · ${esc(warnText(e.warns[0]))}${e.warns.length > 1 ? ` <span class="lwp-sub">+${e.warns.length - 1}</span>` : ''}`, hrefBtn(`/buildings/${e.b.id}`, 'Öffnen'))).join('')}
+            ${fact('off', 'besatzung', off.length ? 'warn' : 'ok', off.length ? `<b>${pl(off.length, 'Fahrzeug', 'Fahrzeuge')}</b> außer Dienst (Status 6) · ${offCrewed} davon mit Personal` : 'Alle Fahrzeuge im Dienst')}
+            ${fact('school', 'besatzung', free ? 'ok' : schools.length ? 'wip' : 'unk', schools.length ? `Schulen: ${free} von ${rooms} Räumen frei` : 'Keine eigene Schule – Verbandsschulen nutzen')}
+            ${lageStuckHtml()}
+            ${lageKhHtml()}`);
+        // Handy (Entwurf 3B): sechs Zahlen-Kacheln oben; die gleichen Zeilen in den Kästen blendet die Optik dort aus
+        const num = (key, tab, level, title, value, sub = '') => `<a href="#" class="lwp-ntile is-${level}" data-lwp-tab="${tab}" data-lwp-num="${key}"><span>${SYM[level]} ${title}</span><b>${value}</b>${sub || delta[key] ? `<small>${[sub, delta[key]].filter(Boolean).join(' · ')}</small>` : ''}</a>`;
+        const nums = [
+            num('crew', 'besatzung', crewLvl, 'Besatzung fehlt', pl(crewBad, 'Fahrzeug', 'Fahrzeuge'), crewUnk ? `${crewUnk} unbekannt` : ''),
+            num('train', 'besatzung', trainLvl, 'Ausbildung fehlt', pl(missing, 'Person', 'Personen'), [unknownStations ? `${pl(unknownStations, 'Wache', 'Wachen')} ungeprüft` : '', assignOnly ? `${assignOnly}× nur zuweisen` : ''].filter(Boolean).join(' · ')),
+            num('off', 'besatzung', off.length ? 'warn' : 'ok', 'Außer Dienst', pl(off.length, 'Fahrzeug', 'Fahrzeuge'), offCrewed ? `${offCrewed} mit Personal` : ''),
+            num('aus', 'dienst', aus.length ? 'warn' : 'ok', 'Ausbaubar', `${aus.length} Gebäude`, affordable ? `${affordable} sofort bezahlbar` : ''),
+            num('plan', 'schritte', openTotal ? 'warn' : 'ok', 'Plan offen', pl(openTotal, 'Punkt', 'Punkte'), costTotal ? `${fmtCredits(costTotal)} Credits` : ''),
+            num('warn', 'wachen', warnTotal ? 'warn' : 'ok', 'Hinweise', pl(warnTotal, 'Wache', 'Wachen')),
+        ].join('');
+        return `<div class="lwp-scroll"><div class="lwp-ntiles">${nums}</div><div class="lwp-boxes"><div class="lwp-boxcol">${personal}${kalenderHtml()}</div><div class="lwp-boxcol">${plan}${wachen}</div></div></div>`;
+    }
+    // Themenkasten der Übersicht (v0.68.0): einklappbar wie jedes Thema; Symbol und Text in der Kopfzeile, Farbe nur dazu
+    function themeBox(name, level, title, info, inner) {
+        return section(name, `${level ? `<span aria-hidden="true">${SYM[level]}</span> ` : ''}<b>${title}</b>${info ? `<em>${info}</em>` : ''}`, `<div class="lwp-box-body">${inner}</div>`, true, `lwp-box${level ? ` is-${level}` : ''}`);
+    }
+
+    // Hinweise über den Reitern in einer Zeile (Sicherung, Selbsttest), Einzelheiten beim Aufklappen
+    function noticeBar() {
+        const list = [exportReminder() ? 'Pläne nicht als Datei gesichert' : '', DIAG.size ? 'Selbsttest meldet etwas' : ''].filter(Boolean);
+        if (!list.length) return '';
+        return section('hinweise', `${SYM.warn} <b>${pl(list.length, 'Hinweis', 'Hinweise')}</b><span class="lwp-notice-text">: ${list.join(' · ')}</span>`, `${exportReminder()}${diagHtml()}`, false, 'lwp-notice');
     }
 
     function overviewKpis() {
@@ -4147,21 +4271,26 @@ details.lwp-da-sec summary{cursor:pointer}
                     ${selftestBroken().length ? `<a href="#" class="lwp-head-sub lwp-head-alert" data-lwp-tab="sicherung" title="Der Planer liest eine Stelle im Spiel nicht mehr richtig – Details unter Einstellungen → Sicherung → Selbsttest">🛑 Spiel geändert? (${selftestBroken().length})</a>` : ''}
                     ${ov.refreshing ? '<span class="lwp-refreshing lwp-head-sub">⏳ aktualisiere …</span>' : ''}
                     <span class="lwp-head-chips">
-                        <button class="btn btn-default btn-xs" data-lwp-ovexport>Export</button>
-                        <button class="btn btn-default btn-xs" data-lwp-ovimport>Import</button>
-                        <button class="btn btn-default btn-xs" data-lwp-ovreload>Neu laden</button>
+                        <button class="btn btn-default btn-xs lwp-headmore" data-lwp-headmore aria-label="Mehr: Export, Import, Neu laden" aria-expanded="false">⋯</button>
+                        <span class="lwp-headmenu">
+                            <button class="btn btn-default btn-xs" data-lwp-ovexport>Export</button>
+                            <button class="btn btn-default btn-xs" data-lwp-ovimport>Import</button>
+                            <button class="btn btn-default btn-xs" data-lwp-ovreload>Neu laden</button>
+                        </span>
                         <button class="btn btn-default btn-xs" data-lwp-ovclose aria-label="Schließen">✕</button>
                     </span>
                 </div>
                 <div class="lwp-stripe"></div>
-                ${DIAG.size ? `<div style="padding:8px 15px 0">${diagHtml()}</div>` : ''}
-                ${exportReminder()}
-                ${ov.tab === 'wachen' ? overviewKpis() : ''}
+                ${noticeBar()}
                 ${tabNav(body)}
+                ${ov.tab === 'wachen' ? overviewKpis() : ''}
                 <div class="lwp-tabpane" data-lwp-tabpane>${body}</div>
             </div>`;
         applyTheme(ov.el.querySelector('.lwp-card'));
         if (ov.tab === 'wachen' && !ov.assign) renderOverviewTable();
+        // Handy: Unterreiter lassen sich wischen – der offene soll immer zu sehen sein
+        const sub = ov.el.querySelector('.lwp-subtabs .is-active');
+        if (sub) sub.parentElement.scrollLeft = sub.offsetLeft - sub.parentElement.offsetLeft - 40;
     }
 
     function closeOverview() {
@@ -4301,6 +4430,8 @@ details.lwp-da-sec summary{cursor:pointer}
             if (sall) { secAll(sall.dataset.lwpSecall === '1'); return; }
             const esub = on('[data-lwp-esub]');
             if (esub) { ev.preventDefault(); ov.einsSub = esub.dataset.lwpEsub; renderOverview(); return; }
+            const more = on('[data-lwp-headmore]');
+            if (more) { more.setAttribute('aria-expanded', String(more.parentElement.classList.toggle('is-open'))); return; }
             if (on('[data-lwp-ovreload]')) { openOverview(true); return; }
             if (on('[data-lwp-ovexport]')) { exportData(); renderOverview(); return; }
             const dl = on('[data-lwp-bkdl]');
@@ -4494,7 +4625,7 @@ details.lwp-da-sec summary{cursor:pointer}
             if (t.matches('[data-lwp-sel]')) {
                 if (t.checked) ov.selected.add(t.dataset.lwpSel);
                 else ov.selected.delete(t.dataset.lwpSel);
-                ov.el.querySelector('[data-lwp-selcount]').textContent = `${ov.selected.size} ausgewählt`;
+                showSelection();
                 return;
             }
             if (t.matches('[data-lwp-who]')) { ov.who = t.value; renderKeepScroll(); return; }
