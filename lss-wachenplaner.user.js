@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.68.1
+// @version      0.70.0
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @license      Eigene Lizenz, siehe LICENSE.md
 // @match        https://www.leitstellenspiel.de/
@@ -2444,6 +2444,20 @@ details.lwp-da-sec summary{cursor:pointer}
 .lwp-mxtable .lwp-mxdet>td:first-child{display:none}
 .lwp-mxtable .lwp-mxdet>td{display:block;padding:2px 10px 10px;border:none}
 .lwp-mxkey{display:none}
+}
+/* v0.69: Zellen im Einsatzfenster – Original-Knöpfe, Kurztext per ::before */
+#lwp-cells{margin:6px 0;padding:6px 10px;border:1px solid rgba(128,128,128,.5);border-radius:4px;font-size:13px}
+a.btn.lwp-cell{font-size:0;padding:4px 9px;margin:0 4px 4px 0}
+a.btn.lwp-cell::before{content:attr(data-lwp);font-size:13px;line-height:1.4}
+a.btn.lwp-cell:not(.is-best):not(.btn-danger){background:#fff;border-color:#bbb;color:#333;text-shadow:none}
+a.btn.lwp-cell:not(.is-best):not(.btn-danger):hover,a.btn.lwp-cell:not(.is-best):not(.btn-danger):focus{background:#e8e8e8}
+a.btn.lwp-cell.is-best::before{font-weight:700}
+.lwp-cells .prison-select{display:inline}
+.lwp-cells[data-lwp-mode="shut"] .prison-select,.lwp-cells[data-lwp-mode="top"] a.lwp-cell:not(.is-top){display:none}
+.lwp-cellmore{margin-bottom:4px}
+@media (max-width:760px){
+.lwp-cells[data-lwp-mode="top"] a.lwp-cell.is-top,.lwp-cells[data-lwp-mode="all"] a.lwp-cell{display:block;text-align:left;padding:9px 12px;margin:0 0 6px}
+.lwp-cellmore{padding:7px 12px}
 }
 `;
 
@@ -6718,11 +6732,13 @@ details.lwp-da-sec summary{cursor:pointer}
                 }
             }
             // Größerer Knopf statt mehrerer kleiner (v0.57: B3 statt B2 + B1): spart Drücke, höchstens aaoSwapMax Fahrzeuge mehr
-            // je gespartem Druck, danach fehlt nichts zusätzlich und es kommen keine fremden oder Notlösungs-Fahrzeuge dazu
+            // je gespartem Druck, danach fehlt nichts zusätzlich und es kommen keine fremden oder Notlösungs-Fahrzeuge dazu.
+            // Ausnahme (v0.68.2, gemeldet 25.12.2026: B4 statt B3 + DLK + B1 beim Sporthallenbrand): Kommt schon ein gemischter
+            // Knopf (mit Polizei), darf ein größerer an seiner Stelle auch etwas mehr Polizei mitbringen – die Fahrzeug-Grenze gilt weiter
             const rate = (list) => {
                 const m = want.slice();
-                const o = { n: list.length, sent: 0, foreign: 0, special: 0 };
-                for (const c of list) { const v = aaoPressValue(c, m); o.sent += c.sent; o.foreign += v.foreign; o.special += v.special; }
+                const o = { n: list.length, sent: 0, foreign: 0, special: 0, mixed: 0 };
+                for (const c of list) { const v = aaoPressValue(c, m); o.sent += c.sent; o.foreign += v.foreign; o.special += v.special; if (c.foreign && c.limit === AAO_LIMIT_MIXED) o.mixed++; }
                 o.miss = m;
                 return o;
             };
@@ -6747,7 +6763,7 @@ details.lwp-da-sec summary{cursor:pointer}
                         if (save < 1) continue;
                         const to = rate(list);
                         const more = to.sent - now.sent;
-                        if (more > aaoSwapMax * save || to.foreign > now.foreign || to.special > now.special) continue;
+                        if (more > aaoSwapMax * save || (to.foreign > now.foreign && !(now.mixed && to.mixed <= now.mixed)) || to.special > now.special) continue;
                         const score = more - aaoSwapMax * save;
                         if (!best || score < best.score || (score === best.score && list.length < best.list.length)) best = { list, score };
                     }
@@ -7547,8 +7563,12 @@ details.lwp-da-sec summary{cursor:pointer}
     const EMS_LEAD = { kdow_lna: 55, kdow_orgl: 56 };
     const emsLeadOf = (a) => [...Object.keys(EMS_LEAD).filter((c) => Number((a.vehicle_classes || {})[c])),
         ...Object.keys(EMS_LEAD).filter((c) => Object.entries(a.vehicle_types || {}).some(([k, n]) => Number(n) && aaoTypeKeyIds(k).includes(EMS_LEAD[c])))];
-    function emsPicks(need, open, aaos, free, lead = []) {
+    // times = Anfahrtszeiten der freien Fahrzeuge { typ: [Sekunden] }: Leisten zwei Knöpfe gleich viel (RTW/NEF oder NAW), gewinnt der,
+    // dessen Fahrzeuge eher vollständig da sind (v0.70.0, Wunsch vom 26.12.2026). Ohne Zeiten gilt die Reihenfolge der Knöpfe.
+    function emsPicks(need, open, aaos, free, lead = [], times = null) {
         const led = new Set(lead);
+        const clock = Object.fromEntries(Object.entries(times || {}).map(([t, l]) => [t, [...l].sort((x, y) => x - y)]));
+        const secOf = (types) => Math.max(...Object.entries(types).filter(([, n]) => n).map(([t, n]) => (clock[t] || [])[n - 1] ?? Infinity));
         const stock = free ? { ...free } : null;
         let grtwFree = 1; // Fahrzeugliste unbekannt → höchstens einer (das Spiel erlaubt nur 1 je 15–20 Rettungswachen)
         const btns = aaos.map((a) => ({ a, b: emsButton(a) })).filter((x) => x.b).sort((x, y) => String(x.a.caption).localeCompare(String(y.a.caption), 'de', { numeric: true }));
@@ -7572,13 +7592,19 @@ details.lwp-da-sec summary{cursor:pointer}
                 let score = (gain / (1 + over)) * (grtw && light >= grtw && left.r >= grtw ? 1.5 : 1);
                 if (open >= 5 && left.r >= 5 && !led.has('kdow_lna') && emsLeadOf(a).includes('kdow_lna')) score += 1000; // ab 5 Patienten zuerst der LNA
                 if (!gain) continue;
-                const x = { a, types, sup, score, grtw: Math.min(grtw, light), extra: b.extra };
+                const x = { a, types, sup, score, grtw: Math.min(grtw, light), extra: b.extra, sec: secOf(types), alt: Infinity };
+                // gleich gut wie der bisher beste Knopf → der schnellere gewinnt
+                if (best && Math.abs(score - best.score) <= 1e-9 && EMS_KEYS.every((k) => sup[k] === best.sup[k]) && !emsLeadOf(a).length) {
+                    if (x.sec < best.sec) { x.alt = Math.min(best.sec, best.alt); best = x; } else best.alt = Math.min(best.alt, x.sec);
+                    continue;
+                }
                 if (emsLeadOf(a).some((c) => led.has(c))) { if (!twice || score > twice.score + 1e-9) twice = x; } else if (!best || score > best.score + 1e-9) best = x;
             }
             best = best || twice;
             if (!best) break;
             for (const k of EMS_KEYS) left[k] = Math.max(0, left[k] - best.sup[k]);
             if (stock) for (const [t, n] of Object.entries(best.types)) stock[t] = (stock[t] || 0) - n;
+            for (const [t, n] of Object.entries(best.types)) if (clock[t]) clock[t].splice(0, n);
             light -= best.grtw;
             grtwFree -= best.types[73] || 0;
             if (best.extra) manv++;
@@ -7591,7 +7617,8 @@ details.lwp-da-sec summary{cursor:pointer}
         }
         // Viele Drücke, weil ein Knopf nur mit RTW fehlt → Tipp
         const onlyRtw = btns.some(({ b }) => !b.extra && Object.keys(b.types).join() === '28' && b.types[28] >= 5);
-        return { picks: picks.map((x) => x.a), missing: left, tip: picks.length >= 6 && !onlyRtw && need.r >= 15 };
+        const quick = picks.find((x) => isFinite(x.sec) && isFinite(x.alt) && x.alt - x.sec >= 1);
+        return { picks: picks.map((x) => x.a), missing: left, near: quick ? { a: quick.a, sec: Math.floor(quick.sec), alt: Math.floor(quick.alt) } : null, tip: picks.length >= 6 && !onlyRtw && need.r >= 15 };
     }
     function emsLine(need, plan, listed) {
         const names = { r: 'RTW', n: 'NEF', h: 'RTH' };
@@ -7600,7 +7627,7 @@ details.lwp-da-sec summary{cursor:pointer}
         const tip = 'Je unbehandeltem Patienten 1 RTW, NEF und RTH nach Wahrscheinlichkeit des Einsatzes geschätzt. Anfahrende Rettungsmittel sind abgezogen, ein NAW zählt als RTW + NEF, ein GRTW als 7 RTW für Leichtverletzte.';
         if (!sumVals(need.rest)) return infoChip('ok', '🚑 Rettungsdienst reicht (fährt schon an)', tip);
         const miss = txt(plan.missing);
-        return infoChip(miss ? 'bad' : 'warn', `🚑 noch <b>${txt(need.rest)}</b>${plan.picks.length ? ` → ${aaoPickChips(plan.picks)}` : ''}${miss ? ` · ${listed ? 'nicht frei in der Fahrzeugliste' : 'kein Knopf für'}: ${miss}` : ''}${plan.tip ? ' · 💡 ein AAO-Knopf nur mit 10 RTW spart Klicks' : ''}`, tip);
+        return infoChip(miss ? 'bad' : 'warn', `🚑 noch <b>${txt(need.rest)}</b>${plan.picks.length ? ` → ${aaoPickChips(plan.picks)}` : ''}${plan.near ? ` · ⏱️ ${plan.picks.length > 1 ? `${esc(plan.near.a.caption)} ` : ''}${fmtDrive(plan.near.sec)} statt ${fmtDrive(plan.near.alt)}` : ''}${miss ? ` · ${listed ? 'nicht frei in der Fahrzeugliste' : 'kein Knopf für'}: ${miss}` : ''}${plan.tip ? ' · 💡 ein AAO-Knopf nur mit 10 RTW spart Klicks' : ''}`, tip);
     }
     function patientLine(p, cur) {
         const now = typeof cur === 'number' ? cur : cur.n;
@@ -7920,13 +7947,25 @@ details.lwp-da-sec summary{cursor:pointer}
                     for (const a of plannedPicks) for (const [t, n] of Object.entries((emsButton(a) || { types: {} }).types)) coming[t] = (coming[t] || 0) + n;
                     need = emsNeed(m.p, cur, !!document.querySelector('#mission_vehicle_at_mission a[vehicle_type_id]'), coming);
                     const free = {};
-                    for (const cb of document.querySelectorAll('input.vehicle_checkbox[vehicle_type_id]')) { listed++; const t = cb.getAttribute('vehicle_type_id'); if (EMS_GIVES[t]) free[t] = (free[t] || 0) + 1; }
+                    const times = {};
+                    const timed = new Set();
+                    for (const cb of document.querySelectorAll('input.vehicle_checkbox[vehicle_type_id]')) {
+                        listed++;
+                        const t = cb.getAttribute('vehicle_type_id');
+                        if (!EMS_GIVES[t]) continue;
+                        free[t] = (free[t] || 0) + 1;
+                        // Zelle #vehicle_sort_<id>, sortvalue = Sekunden; noch nicht berechnet = sehr große Zahl (wie in 54-anfahrt.js)
+                        const cell = document.getElementById(`vehicle_sort_${cb.value}`);
+                        const sec = cell && !timed.has(cb.value) ? parseFloat(cell.getAttribute('sortvalue')) : NaN;
+                        timed.add(cb.value);
+                        if (sec >= 0 && sec < 1e6) (times[t] = times[t] || []).push(sec);
+                    }
                     free[31] = (free[31] || 0) + (free[157] || 0); // RTH mit Winde fliegt auch als RTH
                     const there = missionVehicleTypes(document);
                     const lead = [...Object.keys(EMS_LEAD).filter((c) => there[EMS_LEAD[c]]), ...plannedPicks.flatMap(emsLeadOf)];
-                    rd = featOn('ems') ? emsPicks(need.rest, need.open, aaos, listed ? free : null, lead) : null;
+                    rd = featOn('ems') ? emsPicks(need.rest, need.open, aaos, listed ? free : null, lead, times) : null;
                 }
-                const key = JSON.stringify([hlf && [hlf.need, hlf.exact, hlf.free, hlf.picks.map((a) => a.id)], need, rd && [rd.missing, rd.picks.map((a) => a.id)], cur, crew, ca, crewCare, ems, plan && [plan.rest, plan.missing, plan.picks.map((a) => a.id)]]);
+                const key = JSON.stringify([hlf && [hlf.need, hlf.exact, hlf.free, hlf.picks.map((a) => a.id)], need, rd && [rd.missing, rd.near, rd.picks.map((a) => a.id)], cur, crew, ca, crewCare, ems, plan && [plan.rest, plan.missing, plan.picks.map((a) => a.id)]]);
                 if (key === last) return;
                 last = key;
                 pbox.innerHTML = chipLine([m.p && patientLine(m.p, cur), rd && emsLine(need, rd, listed), hlf ? hlfLine(hlf) : m.pe && personnelLine(m.pe, crew), m.ca && careLine(ca, plan ? plan.crew : crewCare, plan, ems)]) + chipLine(missionInfoChips(m));
@@ -9663,12 +9702,14 @@ details.lwp-da-sec summary{cursor:pointer}
             location.href = href;
         };
         // Fahrzeugseite: deine Zielwahl merken
+        // Einsatzfenster (v0.69.0): dort stehen die Zellen je Polizeifahrzeug, das Fahrzeug steht im Link
         const vm = location.pathname.match(/^\/vehicles\/(\d+)\/?$/);
-        if (vm) {
+        if (vm || missionMatch) {
             document.addEventListener('click', (e) => {
                 const a = e.target.closest && e.target.closest('a[href]');
-                if (!a || !sprechIsTargetLink(a.getAttribute('href'), vm[1])) return;
-                write(sprechMark(read(), vm[1])); // kein eigener Sprung hier: das Spiel lädt gleich die Ergebnisseite
+                const veh = a && (vm || String(a.getAttribute('href')).match(/^\/vehicles\/(\d+)\//) || [])[1];
+                if (!veh || !sprechIsTargetLink(a.getAttribute('href'), veh)) return;
+                write(sprechMark(read(), veh)); // kein eigener Sprung hier: das Spiel lädt gleich die Ergebnisseite
             }, true);
         }
         // Ergebnisseite nach deiner Zielwahl: sofort zum nächsten Sprechwunsch
@@ -10923,6 +10964,7 @@ details.lwp-da-sec summary{cursor:pointer}
             ['expchain', '🔥 Ausbreitungs-Kette', 'öffnet nach deinem Alarmieren den nächsten Einsatz mit Ausbreitung'],
             ['swhospital', '⭐ Krankenhaus-Tipp', 'markiert das passende Krankenhaus'],
             ['targets', '🏥 Ziele sortieren', 'Krankenhäuser und Zellen sortieren und filtern'],
+            ['cells', '⛓️ Zellen im Einsatzfenster', 'je Polizeifahrzeug die drei besten Zellen, ⭐ an der besten'],
             ['texts', '📝 Textvorlagen', 'Knopf im Chat und bei Nachrichten – abschicken musst du'],
         ]],
         ['🚒 Wachen', [
@@ -11880,7 +11922,7 @@ details.lwp-da-sec summary{cursor:pointer}
     // Sprechwunsch-Seite: Krankenhäuser und Zellen sortieren und filtern (v0.66.0) – anfahren musst du selbst
     // Krankenhäuser: Tabellen wie im ⭐-Tipp (swHospitalRows in 50-verband.js). Verschoben werden nur die Zeilen bzw. der
     // Original-Knopf des Spiels, es entstehen keine eigenen Ziel-Knöpfe.
-    // Zellen: Aufbau noch nicht im Spiel gesehen → Text wird tolerant gelesen; passt er nicht, bleibt die Seite unverändert.
+    // Zellen: im Spiel geprüft 26.12.2026 (div.prison-select > a.btn); passt der Text nicht, bleibt die Seite unverändert.
     // ---------------------------------------------------------------
     const TARGET_KEY = 'lwp_targets';
     const targetCfg = () => Object.assign({ sort: 'spiel', dept: false, free: false, merge: false }, GM_getValue(TARGET_KEY, {}));
@@ -11979,6 +12021,7 @@ details.lwp-da-sec summary{cursor:pointer}
             const p = r.el.parentElement;
             groups.set(p, [...(groups.get(p) || []), r]);
         }
+        if (featOn('cells')) initCellStar(links);
         const cfg = { ...targetCfg(), dept: false };
         const draw = () => {
             for (const g of groups.values()) {
@@ -11996,7 +12039,8 @@ details.lwp-da-sec summary{cursor:pointer}
         if (document.getElementById('lwp-targets')) return;
         const rows = swHospitalRows();
         if (rows.length > 1) initHospitalTools(rows);
-        else initCellTools();
+        else if (document.readyState === 'complete') initCellTools();
+        else window.addEventListener('load', () => setTimeout(initCellTools, 0)); // das Spiel füllt die Zellen erst beim Laden
     }
     // ---------------------------------------------------------------
     // Fahrzeugmarkt /buildings/N/vehicles/new (v0.66.0) – kauft nichts, klickt keinen Kauf-Knopf
@@ -12465,6 +12509,121 @@ details.lwp-da-sec summary{cursor:pointer}
         input.click();
         return true;
     }
+    // ---------------------------------------------------------------
+    // Gefangene im Einsatzfenster (v0.69.0, Variante C): je Fahrzeug eine Zeile mit den drei besten Zellen – wählen musst du selbst
+    // Im Spiel geprüft 26.12.2026: #mission_vehicle_at_mission, Zeile tr#vehicle_row_<id>, darunter td.vehicle_prisoner_select mit
+    // div.prison-select > a.btn[data-prison-id] „PI 15(Freie Zellen: 10, Entfernung: 2,24 km)“, voll = btn-danger. Das Spiel füllt
+    // sie erst beim Laden per Skript → beobachten. Jedes Polizeifahrzeug vor Ort hat die Liste, auch wenn es weniger Gefangene gibt.
+    // Die Knöpfe des Spiels bleiben unverändert: Kurztext und ⭐ kommen nur per CSS dazu (Klasse + data-lwp).
+    // ---------------------------------------------------------------
+    const CELL_TOP = 3;
+    // Beste Zellen (rein): freier Platz, eigene vor Verband, wenig Abgabe, dann nah. left: Rest-Plätze je Zelle
+    function cellRank(cells, left = {}) {
+        const free = (c) => left[c.id] ?? c.free;
+        const own = (c) => (c.share === null || c.share === undefined ? 0 : 1);
+        return cells.filter((c) => free(c) > 0)
+            .sort((a, b) => own(a) - own(b) || (a.share || 0) - (b.share || 0) || (a.dist ?? 1e9) - (b.dist ?? 1e9));
+    }
+    // vehicles [{ id, fms, cells: [{ id, free, dist, share }] }], prisoners (null = unbekannt) → { id: { open, best, top } } (rein)
+    // Sprechwunsch zuerst, danach nur so viele weitere Fahrzeuge, wie noch Gefangene übrig sind. Der ⭐ zählt mit.
+    function cellPlan(vehicles, prisoners) {
+        const left = {};
+        const out = {};
+        [...vehicles].sort((a, b) => (b.fms === 5) - (a.fms === 5)).forEach((v, i) => {
+            const open = v.fms === 5 || prisoners === null || i < prisoners;
+            const rank = cellRank(v.cells, left);
+            const best = open && rank.length ? rank[0] : null;
+            out[v.id] = { open, best: best && best.id, top: rank.slice(0, CELL_TOP).map((c) => c.id) };
+            if (best) left[best.id] = (left[best.id] ?? best.free) - 1;
+        });
+        return out;
+    }
+    // „PI 15(Freie Zellen: 10, …)“ → „PI 15 · 10 frei · 2,24 km“ (leer, wenn der Text anders aussieht)
+    function cellLabel(text, c) {
+        const name = String(text || '').split(/\(\s*Freie/i)[0].trim();
+        if (!name || c.free === null) return '';
+        return [name, c.free > 0 ? `${c.free} frei` : '🛑 voll', c.dist === null ? '' : `${c.dist.toLocaleString('de-DE')} km`, c.share === null ? '' : `🤝 ${c.share.toLocaleString('de-DE')} %`].filter(Boolean).join(' · ');
+    }
+    const cellOf = (a) => ({ id: a.getAttribute('data-prison-id') || (a.getAttribute('href').match(/gefangener\/(\d+)/) || [])[1], ...cellInfo(a.textContent) });
+    function cellPaint(a, c, best) {
+        const label = cellLabel(a.textContent, c);
+        if (!label) return;
+        a.classList.add('lwp-cell');
+        a.classList.toggle('is-best', best);
+        a.dataset.lwp = (best ? '⭐ ' : '') + label;
+    }
+    // Fahrzeugseite (dorthin springt die Kette): Kurztext + ⭐ an der besten Zelle
+    function initCellStar(links) {
+        injectStyles();
+        const cells = links.map(cellOf);
+        const best = (cellRank(cells)[0] || {}).id;
+        links.forEach((a, i) => cellPaint(a, cells[i], cells[i].id === best));
+    }
+
+    function initMissionCells() {
+        const root = document.getElementById('col_left') || document.body;
+        const toggled = new Set(); // Fahrzeuge, deren Liste du auf- bzw. zugeklappt hast
+        let moved = false;
+        const draw = () => {
+            const list = [];
+            for (const td of document.querySelectorAll('td.vehicle_prisoner_select')) {
+                const links = [...td.querySelectorAll('.prison-select a[href*="/gefangener/"]')];
+                const row = td.parentElement.previousElementSibling;
+                const id = (String(links[0] && links[0].getAttribute('href')).match(/^\/vehicles\/(\d+)\//) || [])[1];
+                if (!id || !row) continue;
+                const cells = links.map(cellOf);
+                if (cells.some((c) => !c.id || c.free === null)) { selfCheck('zellen-einsatz', false, 'Zellen im Einsatzfenster nicht lesbar'); return; } // Liste bleibt wie im Spiel
+                const fms = row.querySelector('.building_list_fms');
+                list.push({ id, td, row, links, cells, fms: fms ? Number(fms.textContent) : null });
+            }
+            let sum = document.getElementById('lwp-cells');
+            if (!list.length) { if (sum) sum.remove(); return; }
+            selfCheck('zellen-einsatz', true);
+            injectStyles();
+            const pn = ((document.getElementById('h2_prisoners') || {}).textContent || '').match(/\d+/);
+            const prisoners = pn ? Number(pn[0]) : null;
+            const plan = cellPlan(list, prisoners);
+            // Sprechwünsche einmalig nach oben (danach gilt deine eigene Tabellen-Sortierung)
+            if (!moved) {
+                moved = true;
+                const first = list.findIndex((v) => v.fms !== 5);
+                if (first >= 0) for (const v of list.slice(first).filter((x) => x.fms === 5)) list[first].row.before(v.row, v.td.parentElement);
+            }
+            for (const v of list) {
+                const p = plan[v.id];
+                const base = p.open && p.top.length ? 'top' : p.open ? 'all' : 'shut';
+                const mode = !toggled.has(v.id) ? base : base === 'all' ? 'shut' : 'all';
+                v.td.classList.add('lwp-cells');
+                v.td.dataset.lwpMode = mode;
+                v.links.forEach((a, i) => { cellPaint(a, v.cells[i], v.cells[i].id === p.best); a.classList.toggle('is-top', p.top.includes(v.cells[i].id)); });
+                let btn = v.td.querySelector('.lwp-cellmore');
+                if (!btn) {
+                    btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'btn btn-default btn-xs lwp-cellmore';
+                    btn.addEventListener('click', () => { if (!toggled.delete(v.id)) toggled.add(v.id); draw(); });
+                    v.td.appendChild(btn);
+                }
+                const text = mode === 'all' ? '▾ weniger' : mode === 'top' ? `▸ alle ${v.links.length}` : `▸ kein Sprechwunsch · ${v.links.length} Zellen zeigen`;
+                if (btn.textContent !== text) btn.textContent = text;
+                btn.setAttribute('aria-expanded', String(mode === 'all'));
+            }
+            const wait = list.filter((v) => v.fms === 5).length;
+            const all = new Map(list.flatMap((v) => v.cells).map((c) => [c.id, c]));
+            const free = (own) => [...all.values()].filter((c) => (c.share === null) === own).reduce((s, c) => s + Math.max(0, c.free), 0);
+            const [own, ally] = [free(true), free(false)];
+            const html = `<span>⛓️ <b>${prisoners === null ? 'Gefangene' : pl(prisoners, 'Gefangener', 'Gefangene')}</b> · 🚓 ${pl(wait, 'Sprechwunsch', 'Sprechwünsche')} · ${own ? `${pl(own, 'Zelle', 'Zellen')} frei` : '🛑 <b>keine eigene Zelle frei</b>'}${ally ? ` · 🤝 Verband: ${ally} frei` : ''}</span>`;
+            if (!sum) {
+                sum = document.createElement('div');
+                sum.id = 'lwp-cells';
+                (document.getElementById('mission_vehicle_at_mission') || list[0].row.closest('table')).before(sum);
+            }
+            if (sum.dataset.h !== html) { sum.innerHTML = html; sum.dataset.h = html; }
+        };
+        draw();
+        let timer = null;
+        new MutationObserver(() => { if (!timer) timer = setTimeout(() => { timer = null; draw(); }, 150); }).observe(root, { childList: true, subtree: true });
+    }
     // Abgleich zwischen Geräten (nur mit Schlüssel): Hauptseite im Hintergrund (und alle 10 Min. fürs Einsatz-Protokoll), Wachenseite kurz abwarten (max. 4 s),
     // damit der Plan-Editor nicht mit einem veralteten Plan startet
     const syncFirst = (fn) => Promise.race([syncNow().catch(() => null), new Promise((r) => setTimeout(r, 4000))]).then(fn, fn);
@@ -12476,7 +12635,7 @@ details.lwp-da-sec summary{cursor:pointer}
     else if (buyMatch) { if (BUY_HASH) initBuy(); if (featOn('market')) initMarket().catch(() => null); }
     else if (IS_COURSES) { if (featOn('coursetools')) initCourseList(); }
     else if (assignMatch) initAssign();
-    else if (missionMatch) { initMission(); if (featOn('patfold')) initPatientFold(); if (featOn('vgroups')) initVehicleGroups().catch(() => null); (featOn('mextra') ? initMissionExtras().catch(() => null) : Promise.resolve()).then(initArrival).catch(() => null); }
+    else if (missionMatch) { initMission(); if (featOn('patfold')) initPatientFold(); if (featOn('cells')) initMissionCells(); if (featOn('vgroups')) initVehicleGroups().catch(() => null); (featOn('mextra') ? initMissionExtras().catch(() => null) : Promise.resolve()).then(initArrival).catch(() => null); }
     else if (IS_VEHICLE_FORM) prefillVehicleForm();
     else if (IS_ALLIANCE_MEMBERS) { if (featOn('activity')) initAllianceActivity(); }
     else if (IS_MESSAGE) { if (featOn('texts')) initMessageTexts(); }
