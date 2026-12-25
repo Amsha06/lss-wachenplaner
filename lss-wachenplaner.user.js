@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.67.0
+// @version      0.67.1
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @license      Eigene Lizenz, siehe LICENSE.md
 // @match        https://www.leitstellenspiel.de/
@@ -69,6 +69,12 @@
     const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
         '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
     }[c]));
+    // HTML-Text aus dem Spiel → reiner Text (Tags weg, &quot; &uuml; &#39; … aufgelöst). &amp; zuletzt, sonst wird doppelt aufgelöst.
+    const HTML_ENT = { nbsp: ' ', lt: '<', gt: '>', quot: '"', apos: "'", auml: 'ä', ouml: 'ö', uuml: 'ü', Auml: 'Ä', Ouml: 'Ö', Uuml: 'Ü', szlig: 'ß',
+        ndash: '–', mdash: '—', bdquo: '„', ldquo: '“', rdquo: '”', laquo: '«', raquo: '»', hellip: '…' };
+    const htmlText = (s) => String(s ?? '').replace(/<[^>]*>/g, ' ')
+        .replace(/&#(x[0-9a-f]+|\d+);/gi, (m, n) => { const c = /^x/i.test(n) ? parseInt(n.slice(1), 16) : Number(n); return c > 0 && c < 0x110000 ? String.fromCodePoint(c) : m; })
+        .replace(/&([a-z]+);/gi, (m, n) => HTML_ENT[n] ?? m).replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
 
     // Einheitliche Statussymbole – Farbe nie allein (Rot-Grün-Schwäche): immer Symbol + Randfarbe
     // ---------------------------------------------------------------
@@ -7666,6 +7672,7 @@ details.lwp-da-sec summary{cursor:pointer}
     const HINT_SKIP = new Set(['ambulances']);
     // Was jetzt noch alarmiert werden sollte:
     // sichere + „vielleicht“-Fahrzeuge (der Spieler schickt die gleich mit, ohne abzuwarten), minus schon alarmierte
+    // Entscheidung des Spielers (25.12.2026 bekräftigt): kein „evtl.“ und keine Prozente anzeigen – es wird immer alles geschickt
     function missionNeedNow(m, onScene, typeClasses) {
         const base = { ...m.must, ...(m.maybe || {}) };
         for (const r of HINT_SKIP) delete base[r];
@@ -10159,7 +10166,7 @@ details.lwp-da-sec summary{cursor:pointer}
     const ACT_MIN = 6 * 3600000;     // Mindestabstand für einen Vergleich
     const actDay = (t) => new Date(t).toDateString(); // eine Messung je Kalendertag (wie mergeActivity)
     const ACT_WEEK = 3 * 86400000;   // Vergleich bevorzugt mit einer Messung, die mind. 3 Tage alt ist
-    const actDecode = (s) => String(s).replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+    const actDecode = htmlText;
     // Eine Seite der Mitgliederliste → [{ id, name, role, credits }] (ohne DOM, damit auch im Test lesbar)
     function actParseMembers(html) {
         const body = String(html).split(/<tbody[^>]*>/i).slice(1).join('');
@@ -11181,7 +11188,7 @@ details.lwp-da-sec summary{cursor:pointer}
 
     // Funkspruch → Eintrag oder null (nur eigene Fahrzeuge)
     function expFromMessage(e, me, now = Date.now()) {
-        const text = String((e && e.additionalText) || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+        const text = htmlText((e && e.additionalText) || '');
         if (!text || !(Number(e.mission_id) > 0)) return null;
         if (e.user_id != null && me != null && String(e.user_id) !== String(me)) return null;
         return { m: String(e.mission_id), v: String(e.id), t: now, s: now, x: text.slice(0, 160) };
