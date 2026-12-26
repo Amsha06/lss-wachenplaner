@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LSS Wachenplaner
 // @namespace    lss-wachenplaner
-// @version      0.71.2
+// @version      0.71.3
 // @description  Soll/Ist-Planung pro Wache: Ausbaustufe, Erweiterungen, Fahrzeuge, Fahrzeug-Ausstattung, Notizen und To-dos. Mit Gesamtübersicht und Vorlagen.
 // @license      Eigene Lizenz, siehe LICENSE.md
 // @match        https://www.leitstellenspiel.de/
@@ -9439,9 +9439,9 @@ a.btn.lwp-cell.is-best::before{font-weight:700}
     // ---------------------------------------------------------------
     const SPACING_NEAR = 0.7; // unter 70 % vom Ø → zu nah
     const SPACING_FAR = 1.3;  // über 130 % vom Ø → zu weit
-    // Wunschabstand je Gebäudetyp in km (vom Spieler festgelegt 20.12.2026: FW 4, RW/Polizei 5, THW 10, SEG 9;
+    // Wunschabstand je Gebäudetyp in km (vom Spieler festgelegt 26.12.2026, für alle Leitstellen: FW, RW, Polizei 5, KH 8, SEG 9, THW/BP 12, Hubschrauber 20;
     // übrige aus seinen echten Abständen abgerundet). Nicht gelistete Typen: Ø der eigenen Gebäude, abgerundet.
-    const SPACING_KM = { 0: 4, 18: 4, 2: 5, 20: 5, 6: 5, 19: 5, 9: 10, 12: 9, 11: 10, 4: 5, 5: 14, 13: 14, 28: 14, 25: 2, 26: 9, 29: 10, 15: 5, 21: 10, 24: 10, 17: 10 };
+    const SPACING_KM = { 0: 5, 18: 5, 2: 5, 20: 5, 6: 5, 19: 5, 9: 12, 12: 9, 11: 12, 4: 8, 5: 20, 13: 20, 28: 20, 25: 2, 26: 9, 29: 10, 15: 5, 21: 10, 24: 10, 17: 10 };
     // Standort nach Gelände (Berge, Wasser): weiter weg ist gewollt → nur „zu nah“ warnen, nie „zu weit“
     const SPACING_TERRAIN = [15, 25];
     // Schulen, Leitstelle, Bereitstellungsraum, Komplexe, Verbandszellen: Abstand egal
